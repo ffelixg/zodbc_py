@@ -438,30 +438,38 @@ pub fn exp_put(val: Obj, con: Obj) ![]const u8 {
     return @tagName(try @import("put_py.zig").Conv.fromValue(val, env_con.py_funcs));
 }
 
-pub fn getinfo(con: Obj, info_name: []const u8) !Obj {
+fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, env_con: *const EnvCon) !Obj {
+    const info = env_con.con.getInfoString(
+        env_con.ally,
+        tag,
+    ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
+    defer env_con.ally.free(info);
+    // ld.so assertion trips in debug mode without inlining, maybe zig bug? TODO try again in 0.16
+    return @call(.always_inline, py.zig_to_py, .{info});
+}
+
+fn info_to_py_other(tag: zodbc.odbc.info.InfoType, env_con: *const EnvCon) !Obj {
+    switch (tag) {
+        inline else => |tag_comp| {
+            const info = env_con.con.getInfoComptime(
+                tag_comp,
+            ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
+            if (@typeInfo(@TypeOf(info)) == .@"enum") {
+                return py.zig_to_py(@tagName(info));
+            } else {
+                return py.zig_to_py(info);
+            }
+        },
+    }
+}
+
+pub fn getinfo_named(con: Obj, info_name: []const u8) !Obj {
     const env_con = try ConnectionCapsule.read_capsule(con);
     if (std.meta.stringToEnum(zodbc.odbc.info.InfoTypeString, info_name)) |tag| {
-        const info = env_con.con.getInfoString(
-            env_con.ally,
-            tag,
-        ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
-        defer env_con.ally.free(info);
-        // ld.so assertion trips in debug mode without inlining, maybe zig bug? TODO try again in 0.16
-        return @call(.always_inline, py.zig_to_py, .{info});
+        return try info_to_py_string(tag, env_con);
     }
     if (std.meta.stringToEnum(zodbc.odbc.info.InfoType, info_name)) |tag| {
-        switch (tag) {
-            inline else => |tag_comp| {
-                const info = env_con.con.getInfoComptime(
-                    tag_comp,
-                ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
-                if (@typeInfo(@TypeOf(info)) == .@"enum") {
-                    return py.zig_to_py(@tagName(info));
-                } else {
-                    return py.zig_to_py(info);
-                }
-            },
-        }
+        return try info_to_py_other(tag, env_con);
     }
 
     const msg = comptime blk: {
@@ -485,6 +493,17 @@ pub fn getinfo(con: Obj, info_name: []const u8) !Obj {
         break :blk "Unknown option {s}. Available: " ++ opts;
     };
     return py.raise(.ValueError, msg, .{info_name});
+}
+
+pub fn getinfo(con: Obj, info_int: u16) !Obj {
+    const env_con = try ConnectionCapsule.read_capsule(con);
+    if (std.enums.fromInt(zodbc.odbc.info.InfoType, info_int)) |tag| {
+        return try info_to_py_other(tag, env_con);
+    } else if (std.enums.fromInt(zodbc.odbc.info.InfoTypeString, info_int)) |tag| {
+        return try info_to_py_string(tag, env_con);
+    } else {
+        return py.raise(.ValueError, "Unknown GetInfo Enum: {d}", .{info_int});
+    }
 }
 
 pub fn commit(con: Obj) !void {

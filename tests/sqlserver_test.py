@@ -9,7 +9,7 @@ from decimal import Decimal
 from datetime import date, time, datetime
 from functools import lru_cache
 
-import pyodbc
+import zodbc as pyodbc
 import pytest
 
 
