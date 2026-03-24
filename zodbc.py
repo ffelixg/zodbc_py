@@ -105,6 +105,12 @@ class Connection:
         finally:
             self._con = None
 
+    def execute(self, query: str, *params: typing.Any) -> "Cursor":
+        """
+        Execute a SQL query and return a cursor with the results.
+        """
+        return self.cursor().execute(query, *params)
+
 
 def connect(
     constr: str,
@@ -137,12 +143,13 @@ class Cursor:
     def execute(
         self,
         query: str,
-        params: typing.Sequence[typing.Any] | dict[str, typing.Any] = (),
+        *params: typing.Any,
     ) -> "Cursor":
         """
         Execute a SQL query.
         """
-        # pyodbc compatibility
+        if len(params) == 1 and isinstance(params[0], (list, tuple, dict)):
+            params = params[0]
         _zodbc.execute(self._cursor, query, params)
         return self
 
@@ -516,3 +523,8 @@ SQL_WLONGVARCHAR = -10
 SQL_WMETADATA = -888
 SQL_WVARCHAR = -9
 SQL_XOPEN_CLI_YEAR = 10000
+
+
+class Error(Exception):
+    pass
+
