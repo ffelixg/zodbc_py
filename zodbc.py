@@ -175,7 +175,7 @@ class Cursor:
         return pyarrow.Table.from_batches(batches, schema=batches[0].schema)
 
     def fetchtuples(self, n: int | None = None) -> list[tuple[typing.Any]]:
-        return _zodbc.fetchmany(self._cursor, n)  # type: ignore
+        return _zodbc.fetchtuples(self._cursor, n)  # type: ignore
 
     def fetchdicts(self, n: int | None = None) -> list[dict[str, typing.Any]]:
         return _zodbc.fetchdicts(self._cursor, n)  # type: ignore
@@ -184,7 +184,7 @@ class Cursor:
         return _zodbc.fetchnamed(self._cursor, n)  # type: ignore
 
     def fetchmany(self, n: int | None = None) -> list[tuple[typing.Any]]:
-        return _zodbc.fetchmany(self._cursor, n)  # type: ignore
+        return _zodbc.fetchnamed(self._cursor, n)  # type: ignore
 
     def fetchone(self) -> tuple[typing.Any] | None:
         one = self.fetchmany(1)

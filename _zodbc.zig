@@ -368,7 +368,7 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
         return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, &thread_state);
 }
 
-pub fn fetchmany(cur_obj: Obj, n_rows: ?usize) !Obj {
+pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize) !Obj {
     const cur = try StmtCapsule.read_capsule(cur_obj);
     if (cur.result_set == null) {
         cur.result_set = try .init(cur, cur.env_con.ally);
