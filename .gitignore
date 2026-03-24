@@ -4,7 +4,7 @@ build.zig
 build.zig.zon
 *.so
 *.zip
-__pycache__/**
+**/__pycache__/**
 zodbc.egg-info/**
 build/**
 dist/**
