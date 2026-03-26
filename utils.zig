@@ -34,6 +34,40 @@ pub inline fn attrsToStruct(comptime T: type, obj: Obj) !T {
     return result;
 }
 
+pub fn programmingError(
+    has_handle: anytype,
+    env_con: *const @import("_zodbc.zig").EnvCon,
+    thread_state_ptr: ?*?*c.PyThreadState,
+) error{ PyErr, OutOfMemory } {
+    if (thread_state_ptr) |thread_state| {
+        if (thread_state.*) |ts| {
+            c.PyEval_RestoreThread(ts);
+            thread_state.* = null;
+        }
+    }
+    const recs = zodbc.getDiagRecs(
+        has_handle,
+        env_con.ally,
+    ) catch {
+        return py.raise(.Exception, "Failed to get odbc diagnostics", .{});
+    };
+    defer recs.deinit(env_con.ally);
+    if (recs.items.len == 0) {
+        return py.raise(.Exception, "Driver did not provide diagnostic information", .{});
+    }
+    // TODO format
+    const msg = env_con.ally.dupeZ(u8, recs.items[0].message) catch {
+        _ = c.PyErr_NoMemory();
+        return PyErr;
+    };
+    defer env_con.ally.free(msg);
+    py.py.PyErr_SetString(
+        env_con.py_mod_globals.errors.ProgrammingError,
+        msg.ptr,
+    );
+    return PyErr;
+}
+
 pub fn odbcErrToPy(has_handle: anytype, comptime name: []const u8, err: anytype, thread_state_ptr: ?*?*c.PyThreadState) error{PyErr} {
     if (thread_state_ptr) |thread_state| {
         if (thread_state.*) |ts| {

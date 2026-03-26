@@ -42,7 +42,15 @@ class Datetime2_7_Fetch(IntEnum):
 
 class Connection:
     def __init__(self, constr: str, autocommit: bool = False) -> None:
-        self._con = _zodbc.connect(constr, autocommit)
+        self._con = _zodbc.connect(
+            constr,
+            autocommit,
+            {
+                "errors": {
+                    "ProgrammingError": ProgrammingError,
+                },
+            },
+        )
 
     @property
     def autocommit(self) -> bool:
@@ -528,3 +536,6 @@ SQL_XOPEN_CLI_YEAR = 10000
 class Error(Exception):
     pass
 
+
+class ProgrammingError(Exception):
+    pass

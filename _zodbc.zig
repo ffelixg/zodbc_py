@@ -23,13 +23,20 @@ const DebugAllocator = std.heap.DebugAllocator(.{
     .thread_safe = true,
 });
 
-const EnvCon = struct {
+const PyModGlobals = struct {
+    errors: struct {
+        ProgrammingError: Obj,
+    },
+};
+
+pub const EnvCon = struct {
     env: zodbc.Environment,
     con: zodbc.Connection,
     py_funcs: PyFuncs,
     closed: bool = false,
     dbg_allocator: if (builtin.mode == .Debug) *DebugAllocator else void,
     ally: std.mem.Allocator,
+    py_mod_globals: PyModGlobals,
 
     /// Only called via garbage collection
     fn deinit(self: *EnvCon) callconv(.c) void {
@@ -231,7 +238,11 @@ const Stmt = struct {
 };
 const StmtCapsule = py.PyCapsule(Stmt, "zodbc_stmt", Stmt.deinit);
 
-pub fn connect(constr: []const u8, autocommit: bool) !Obj {
+pub fn connect(
+    constr: []const u8,
+    autocommit: bool,
+    py_mod_globals: PyModGlobals,
+) !Obj {
     const env = try zodbc.Environment.init(.v3_80);
     errdefer env.deinit() catch {};
     const con = try zodbc.Connection.init(env);
@@ -258,6 +269,7 @@ pub fn connect(constr: []const u8, autocommit: bool) !Obj {
         .py_funcs = py_funcs,
         .dbg_allocator = dbg,
         .ally = ally,
+        .py_mod_globals = py_mod_globals,
     });
 }
 
@@ -337,6 +349,7 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
             error.ExecuteSuccessWithInfo => {},
+            error.ExecuteError => return utils.programmingError(cur.stmt, cur.env_con, &thread_state),
             else => return utils.odbcErrToPy(cur.stmt, "Execute", err, &thread_state),
         };
     } else {
@@ -344,6 +357,7 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
             error.ExecDirectSuccessWithInfo => {},
+            error.ExecDirectError => return utils.programmingError(cur.stmt, cur.env_con, &thread_state),
             else => return utils.odbcErrToPy(cur.stmt, "ExecDirect", err, &thread_state),
         };
     }
