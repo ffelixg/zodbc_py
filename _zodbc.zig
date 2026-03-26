@@ -25,7 +25,15 @@ const DebugAllocator = std.heap.DebugAllocator(.{
 
 const PyModGlobals = struct {
     errors: struct {
+        Error: Obj,
+        DatabaseError: Obj,
+        DataError: Obj,
+        OperationalError: Obj,
+        IntegrityError: Obj,
+        InternalError: Obj,
+        InterfaceError: Obj,
         ProgrammingError: Obj,
+        NotSupportedError: Obj,
     },
 };
 
@@ -86,29 +94,29 @@ const Stmt = struct {
                 error.NumResultColsError,
                 error.NumResultColsSuccessWithInfo,
                 error.NumResultColsInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "NumResultCols", err_i, &thread_state),
+                => |err_i| return utils.odbcErrToPy(stmt.stmt, "NumResultCols", err_i, .{ .thread_state_ptr = &thread_state }),
 
                 error.ColAttributeError,
                 error.ColAttributeSuccessWithInfo,
                 error.ColAttributeInvalidHandle,
                 error.ColAttributeNoData,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "ColAttribute", err_i, &thread_state),
+                => |err_i| return utils.odbcErrToPy(stmt.stmt, "ColAttribute", err_i, .{ .thread_state_ptr = &thread_state }),
 
                 error.BindColError,
                 error.BindColSuccessWithInfo,
                 error.BindColInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "BindCol", err_i, &thread_state),
+                => |err_i| return utils.odbcErrToPy(stmt.stmt, "BindCol", err_i, .{ .thread_state_ptr = &thread_state }),
 
                 error.SetStmtAttrError,
                 error.SetStmtAttrSuccessWithInfo,
                 error.SetStmtAttrInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "SetStmtAttr", err_i, &thread_state),
+                => |err_i| return utils.odbcErrToPy(stmt.stmt, "SetStmtAttr", err_i, .{ .thread_state_ptr = &thread_state }),
 
                 error.SetDescFieldError,
                 error.SetDescFieldSuccessWithInfo,
                 error.SetDescFieldInvalidHandle,
                 error.OutOfMemory,
-                => |err_i| return utils.odbcErrToPy(desc, "SetDescField", err_i, &thread_state),
+                => |err_i| return utils.odbcErrToPy(desc, "SetDescField", err_i, .{ .thread_state_ptr = &thread_state }),
 
                 error.NoResultSet => return error.@"No results",
                 inline else => |err_i| {
@@ -180,7 +188,9 @@ const Stmt = struct {
             for (names, 0..) |name, i_name| {
                 fields[i_name] = .{
                     .doc = null,
-                    .name = name.ptr,
+                    // .name = name.ptr,
+                    // TODO don't do that
+                    .name = (try std.heap.c_allocator.dupeZ(u8, name)).ptr,
                 };
             }
 
@@ -250,7 +260,7 @@ pub fn connect(
     // on by default
     if (!autocommit)
         try con.setConnectAttr(.{ .autocommit = .off });
-    con.connectWithString(constr) catch |err| return utils.odbcErrToPy(con, "DriverConnect", err, null);
+    con.connectWithString(constr) catch |err| return utils.odbcErrToPy(con, "DriverConnect", err, .{});
     errdefer con.disconnect() catch {};
 
     const py_funcs = try PyFuncs.init();
@@ -349,16 +359,14 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
             error.ExecuteSuccessWithInfo => {},
-            error.ExecuteError => return utils.programmingError(cur.stmt, cur.env_con, &thread_state),
-            else => return utils.odbcErrToPy(cur.stmt, "Execute", err, &thread_state),
+            else => return utils.odbcErrToPy(cur.stmt, "Execute", err, .{ .thread_state_ptr = &thread_state, .env_con = cur.env_con }),
         };
     } else {
         cur.stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
             error.ExecDirectSuccessWithInfo => {},
-            error.ExecDirectError => return utils.programmingError(cur.stmt, cur.env_con, &thread_state),
-            else => return utils.odbcErrToPy(cur.stmt, "ExecDirect", err, &thread_state),
+            else => return utils.odbcErrToPy(cur.stmt, "ExecDirect", err, .{ .thread_state_ptr = &thread_state, .env_con = cur.env_con }),
         };
     }
 
@@ -376,10 +384,10 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
     try put_common.checkTooManyParams(cur.stmt, params.items.len, &thread_state);
 
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "RowCount", err, &thread_state);
+        return utils.odbcErrToPy(cur.stmt, "RowCount", err, .{ .thread_state_ptr = &thread_state });
 
     if (params.items.len > 0) cur.stmt.free(.reset_params) catch |err|
-        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, &thread_state);
+        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, .{ .thread_state_ptr = &thread_state });
 }
 
 pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize) !Obj {
@@ -456,7 +464,7 @@ fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, env_con: *const EnvCon
     const info = env_con.con.getInfoString(
         env_con.ally,
         tag,
-    ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
+    ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, .{});
     defer env_con.ally.free(info);
     // ld.so assertion trips in debug mode without inlining, maybe zig bug? TODO try again in 0.16
     return @call(.always_inline, py.zig_to_py, .{info});
@@ -467,7 +475,7 @@ fn info_to_py_other(tag: zodbc.odbc.info.InfoType, env_con: *const EnvCon) !Obj 
         inline else => |tag_comp| {
             const info = env_con.con.getInfoComptime(
                 tag_comp,
-            ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
+            ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, .{});
             if (@typeInfo(@TypeOf(info)) == .@"enum") {
                 return py.zig_to_py(@tagName(info));
             } else {
@@ -544,10 +552,10 @@ pub fn nextset(cur_obj: Obj) !bool {
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
     cur.stmt.moreResults() catch |err| switch (err) {
         error.MoreResultsNoData => return false,
-        else => return utils.odbcErrToPy(cur.stmt, "MoreResults", err, &thread_state),
+        else => return utils.odbcErrToPy(cur.stmt, "MoreResults", err, .{ .thread_state_ptr = &thread_state }),
     };
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "RowCount", err, &thread_state);
+        return utils.odbcErrToPy(cur.stmt, "RowCount", err, .{ .thread_state_ptr = &thread_state });
 
     return true;
 }
@@ -558,8 +566,8 @@ pub fn con_close(con: Obj) !void {
     env_con.closed = true;
     const err1 = env_con.con.endTran(.rollback);
     const err2 = env_con.con.disconnect();
-    err1 catch |err| return utils.odbcErrToPy(env_con.con, "EndTran", err, null);
-    err2 catch |err| return utils.odbcErrToPy(env_con.con, "Disconnect", err, null);
+    err1 catch |err| return utils.odbcErrToPy(env_con.con, "EndTran", err, .{});
+    err2 catch |err| return utils.odbcErrToPy(env_con.con, "Disconnect", err, .{});
 }
 
 pub fn con_closed(con: Obj) !bool {
@@ -583,7 +591,7 @@ pub fn cancel(cur_obj: Obj) !void {
     const cur = try StmtCapsule.read_capsule(cur_obj);
     cur.stmt.cancel() catch |err| switch (err) {
         error.CancelSuccessWithInfo => {}, // happens sometimes with sql server and no info is provided
-        else => return utils.odbcErrToPy(cur.stmt, "Cancel", err, &thread_state),
+        else => return utils.odbcErrToPy(cur.stmt, "Cancel", err, .{ .thread_state_ptr = &thread_state }),
     };
 }
 
@@ -635,7 +643,7 @@ pub fn executemany_arrow(cur_obj: Obj, query: []const u8, schema_caps: Obj, arra
         error.OutOfMemory => return utils.raise(.Exception, "Ran out of memory", .{}, &thread_state),
     };
     cur.stmt.free(.reset_params) catch |err|
-        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, &thread_state);
+        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, .{ .thread_state_ptr = &thread_state });
 }
 
 pub fn close_cursor(cur_obj: Obj) !void {
@@ -645,7 +653,7 @@ pub fn close_cursor(cur_obj: Obj) !void {
         cur.result_set = null;
     }
     cur.stmt.closeCursor() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "CloseCursor", err, null);
+        return utils.odbcErrToPy(cur.stmt, "CloseCursor", err, .{});
 }
 
 pub fn column_names(cur_obj: Obj) !?[][:0]const u8 {

@@ -47,7 +47,15 @@ class Connection:
             autocommit,
             {
                 "errors": {
+                    "Error": Error,
+                    "DatabaseError": DatabaseError,
+                    "DataError": DataError,
+                    "OperationalError": OperationalError,
+                    "IntegrityError": IntegrityError,
+                    "InternalError": InternalError,
+                    "InterfaceError": InterfaceError,
                     "ProgrammingError": ProgrammingError,
+                    "NotSupportedError": NotSupportedError,
                 },
             },
         )
@@ -537,5 +545,33 @@ class Error(Exception):
     pass
 
 
-class ProgrammingError(Exception):
+class DatabaseError(Error):
+    pass
+
+
+class DataError(DatabaseError):
+    pass
+
+
+class OperationalError(DatabaseError):
+    pass
+
+
+class IntegrityError(DatabaseError):
+    pass
+
+
+class InternalError(DatabaseError):
+    pass
+
+
+class InterfaceError(DatabaseError):
+    pass
+
+
+class ProgrammingError(DatabaseError):
+    pass
+
+
+class NotSupportedError(DatabaseError):
     pass

@@ -34,42 +34,16 @@ pub inline fn attrsToStruct(comptime T: type, obj: Obj) !T {
     return result;
 }
 
-pub fn programmingError(
+pub fn odbcErrToPy(
     has_handle: anytype,
-    env_con: *const @import("_zodbc.zig").EnvCon,
-    thread_state_ptr: ?*?*c.PyThreadState,
-) error{ PyErr, OutOfMemory } {
-    if (thread_state_ptr) |thread_state| {
-        if (thread_state.*) |ts| {
-            c.PyEval_RestoreThread(ts);
-            thread_state.* = null;
-        }
-    }
-    const recs = zodbc.getDiagRecs(
-        has_handle,
-        env_con.ally,
-    ) catch {
-        return py.raise(.Exception, "Failed to get odbc diagnostics", .{});
-    };
-    defer recs.deinit(env_con.ally);
-    if (recs.items.len == 0) {
-        return py.raise(.Exception, "Driver did not provide diagnostic information", .{});
-    }
-    // TODO format
-    const msg = env_con.ally.dupeZ(u8, recs.items[0].message) catch {
-        _ = c.PyErr_NoMemory();
-        return PyErr;
-    };
-    defer env_con.ally.free(msg);
-    py.py.PyErr_SetString(
-        env_con.py_mod_globals.errors.ProgrammingError,
-        msg.ptr,
-    );
-    return PyErr;
-}
-
-pub fn odbcErrToPy(has_handle: anytype, comptime name: []const u8, err: anytype, thread_state_ptr: ?*?*c.PyThreadState) error{PyErr} {
-    if (thread_state_ptr) |thread_state| {
+    comptime name: []const u8,
+    err: anytype,
+    opt: struct {
+        thread_state_ptr: ?*?*c.PyThreadState = null,
+        env_con: ?*const @import("_zodbc.zig").EnvCon = null,
+    },
+) error{PyErr} {
+    if (opt.thread_state_ptr) |thread_state| {
         if (thread_state.*) |ts| {
             c.PyEval_RestoreThread(ts);
             thread_state.* = null;
@@ -100,7 +74,53 @@ pub fn odbcErrToPy(has_handle: anytype, comptime name: []const u8, err: anytype,
                         return py.raise(.Exception, "Driver indicated {s} for {s} but did not provide diagnostic information", .{ suffix, name });
                     }
                     const rec = recs.items[0];
-                    return py.raise(.Exception, "{s}: [{s}]{s} (native: {})", .{ err_name, rec.sql_state, rec.message, rec.native_error });
+                    const message = std.fmt.allocPrintSentinel(
+                        std.heap.c_allocator,
+                        "[{s}]{s} (native: {}, caused by: {s})",
+                        .{ rec.sql_state, rec.message, rec.native_error, err_name },
+                        0,
+                    ) catch |err_inner| switch (err_inner) {
+                        error.OutOfMemory => {
+                            _ = c.PyErr_NoMemory();
+                            return PyErr;
+                        },
+                    };
+                    defer std.heap.c_allocator.free(message);
+                    if (opt.env_con) |env_con| {
+                        const excs = env_con.py_mod_globals.errors;
+                        inline for (.{
+                            .{ "01002", excs.OperationalError },
+                            .{ "08001", excs.OperationalError },
+                            .{ "08003", excs.OperationalError },
+                            .{ "08004", excs.OperationalError },
+                            .{ "08007", excs.OperationalError },
+                            .{ "08S01", excs.OperationalError },
+                            .{ "0A000", excs.NotSupportedError },
+                            .{ "28000", excs.InterfaceError },
+                            .{ "40002", excs.IntegrityError },
+                            .{ "22", excs.DataError },
+                            .{ "23", excs.IntegrityError },
+                            .{ "24", excs.ProgrammingError },
+                            .{ "25", excs.ProgrammingError },
+                            .{ "42", excs.ProgrammingError },
+                            .{ "HY001", excs.OperationalError },
+                            .{ "HY014", excs.OperationalError },
+                            .{ "HYT00", excs.OperationalError },
+                            .{ "HYT01", excs.OperationalError },
+                            .{ "IM001", excs.InterfaceError },
+                            .{ "IM002", excs.InterfaceError },
+                            .{ "IM003", excs.InterfaceError },
+                        }) |state_exc_pair| {
+                            if (std.mem.eql(u8, rec.sql_state[0..state_exc_pair[0].len], state_exc_pair[0])) {
+                                py.py.PyErr_SetString(
+                                    state_exc_pair[1],
+                                    message.ptr,
+                                );
+                                return PyErr;
+                            }
+                        }
+                    }
+                    return py.raise(.Exception, "{s}: {s}", .{ err_name, message });
                 } else if (comptime std.mem.eql(u8, suffix, "InvalidHandle")) {
                     return py.raise(.Exception, "Tried to call {s} with an invalid handle. Maybe the connection was closed?", .{name});
                 }
@@ -120,7 +140,7 @@ pub fn ensurePrepared(
     thread_state: ?*?*c.PyThreadState,
 ) !void {
     if (prepared.*) return;
-    stmt.prepare(query) catch |err| return odbcErrToPy(stmt, "Prepare", err, thread_state);
+    stmt.prepare(query) catch |err| return odbcErrToPy(stmt, "Prepare", err, .{ .thread_state_ptr = thread_state });
     prepared.* = true;
 }
 

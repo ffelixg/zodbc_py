@@ -207,7 +207,7 @@ inline fn fromString(
             _ = prepared;
             // try utils.ensurePrepared(stmt, prepared, query, thread_state);
             // const desc = stmt.describeParam(@intCast(i_param + 1)) catch |err|
-            //     return utils.odbcErrToPy(stmt, "DescribeParam", err, thread_state);
+            //     return utils.odbcErrToPy(stmt, "DescribeParam", err, .{ .thread_state_ptr = thread_state });
             return Param{
                 .c_type = .default,
                 .sql_type = .wvarchar,
@@ -394,10 +394,10 @@ pub fn executeMany(
     const n_params: usize = @intCast(batch_array.n_children);
     std.debug.assert(batch_schema.n_children == n_params);
 
-    const apd = zodbc.Descriptor.AppParamDesc.fromStatement(stmt) catch |err| return utils.odbcErrToPy(stmt, "GetStmtAttr", err, thread_state);
-    const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(stmt) catch |err| return utils.odbcErrToPy(stmt, "GetStmtAttr", err, thread_state);
+    const apd = zodbc.Descriptor.AppParamDesc.fromStatement(stmt) catch |err| return utils.odbcErrToPy(stmt, "GetStmtAttr", err, .{ .thread_state_ptr = thread_state });
+    const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(stmt) catch |err| return utils.odbcErrToPy(stmt, "GetStmtAttr", err, .{ .thread_state_ptr = thread_state });
 
-    apd.setField(0, .count, @intCast(n_params)) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, thread_state);
+    apd.setField(0, .count, @intCast(n_params)) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
 
     var param_list = try batchToParams(
         stmt,
@@ -419,20 +419,20 @@ pub fn executeMany(
         thread_state,
     );
 
-    apd.setField(0, .array_size, @intCast(batch_array.length)) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, thread_state);
+    apd.setField(0, .array_size, @intCast(batch_array.length)) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
 
     var need_data: bool = false;
     if (prepared) {
         stmt.execute() catch |err| switch (err) {
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
-            else => return utils.odbcErrToPy(stmt, "Execute", err, thread_state),
+            else => return utils.odbcErrToPy(stmt, "Execute", err, .{ .thread_state_ptr = thread_state }),
         };
     } else {
         stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
-            else => return utils.odbcErrToPy(stmt, "ExecDirect", err, thread_state),
+            else => return utils.odbcErrToPy(stmt, "ExecDirect", err, .{ .thread_state_ptr = thread_state }),
         };
     }
 
@@ -461,7 +461,7 @@ pub fn feedParams(
     var u16_buf = try ally.alloc(u16, 4000);
     defer ally.free(u16_buf);
     while (stmt.paramData(DAEInfo) catch |err| {
-        return utils.odbcErrToPy(stmt, "ParamData", err, thread_state);
+        return utils.odbcErrToPy(stmt, "ParamData", err, .{ .thread_state_ptr = thread_state });
     }) |dae_info| {
         defer dae_info.i_row += 1;
         const param, const batch_array = if (is_executemany) .{
@@ -503,11 +503,11 @@ pub fn feedParams(
                                 thread_state,
                             );
                         stmt.putData(@ptrCast(u16_buf[0..len])) catch |err|
-                            return utils.odbcErrToPy(stmt, "PutData", err, thread_state);
+                            return utils.odbcErrToPy(stmt, "PutData", err, .{ .thread_state_ptr = thread_state });
                     },
                     .dae_z, .dae_Z => {
                         stmt.putData(data) catch |err|
-                            return utils.odbcErrToPy(stmt, "PutData", err, thread_state);
+                            return utils.odbcErrToPy(stmt, "PutData", err, .{ .thread_state_ptr = thread_state });
                     },
                     else => comptime unreachable,
                 }
