@@ -61,10 +61,123 @@ pub const EnvCon = struct {
             std.heap.c_allocator.destroy(self.dbg_allocator);
         }
     }
+
+    pub fn odbcErrToPy(
+        self: *const EnvCon,
+        has_handle: anytype,
+        comptime name: []const u8,
+        err: anytype,
+        opt: struct {
+            thread_state_ptr: ?*?*c.PyThreadState = null,
+        },
+    ) error{PyErr} {
+        if (opt.thread_state_ptr) |thread_state| {
+            if (thread_state.*) |ts| {
+                c.PyEval_RestoreThread(ts);
+                thread_state.* = null;
+            }
+        }
+
+        const excs = self.py_mod_globals.errors;
+        switch (err) {
+            inline else => |e| {
+                const err_name = @errorName(e);
+                if (comptime std.mem.eql(u8, err_name, "OutOfMemory")) {
+                    _ = c.PyErr_NoMemory();
+                    return PyErr;
+                }
+                if (comptime std.mem.eql(u8, err_name, "InvalidWtf8")) {
+                    return py.raise(.ValueError, "Encoding error while calling {s}\n", .{name});
+                }
+                if (comptime std.mem.eql(u8, err_name[0..name.len], name)) {
+                    const suffix = err_name[name.len..];
+                    if (comptime (std.mem.eql(u8, suffix, "Error") or std.mem.eql(u8, suffix, "SuccessWithInfo"))) {
+                        const recs = zodbc.getDiagRecs(
+                            has_handle,
+                            std.heap.c_allocator,
+                        ) catch {
+                            return py.raise(.Exception, "Failed to get odbc diagnostics for {s}", .{name});
+                        };
+                        defer recs.deinit(std.heap.c_allocator);
+                        if (recs.items.len == 0) {
+                            return py.raise(.Exception, "Driver indicated {s} for {s} but did not provide diagnostic information", .{ suffix, name });
+                        }
+                        const rec = recs.items[0];
+                        const message = std.fmt.allocPrintSentinel(
+                            std.heap.c_allocator,
+                            "[{s}]{s} (native: {}, caused by: {s})",
+                            .{ rec.sql_state, rec.message, rec.native_error, err_name },
+                            0,
+                        ) catch |err_inner| switch (err_inner) {
+                            error.OutOfMemory => {
+                                _ = c.PyErr_NoMemory();
+                                return PyErr;
+                            },
+                        };
+                        defer std.heap.c_allocator.free(message);
+                        inline for (.{
+                            .{ "01002", excs.OperationalError },
+                            .{ "08001", excs.OperationalError },
+                            .{ "08003", excs.OperationalError },
+                            .{ "08004", excs.OperationalError },
+                            .{ "08007", excs.OperationalError },
+                            .{ "08S01", excs.OperationalError },
+                            .{ "0A000", excs.NotSupportedError },
+                            .{ "28000", excs.InterfaceError },
+                            .{ "40002", excs.IntegrityError },
+                            .{ "22", excs.DataError },
+                            .{ "23", excs.IntegrityError },
+                            .{ "24", excs.ProgrammingError },
+                            .{ "25", excs.ProgrammingError },
+                            .{ "42", excs.ProgrammingError },
+                            .{ "HY001", excs.OperationalError },
+                            .{ "HY014", excs.OperationalError },
+                            .{ "HYT00", excs.OperationalError },
+                            .{ "HYT01", excs.OperationalError },
+                            .{ "IM001", excs.InterfaceError },
+                            .{ "IM002", excs.InterfaceError },
+                            .{ "IM003", excs.InterfaceError },
+                        }) |state_exc_pair| {
+                            if (std.mem.eql(u8, rec.sql_state[0..state_exc_pair[0].len], state_exc_pair[0])) {
+                                py.py.PyErr_SetString(
+                                    state_exc_pair[1],
+                                    message.ptr,
+                                );
+                                return PyErr;
+                            }
+                        }
+                        return py.raise(.Exception, "{s}: {s}", .{ err_name, message });
+                    } else if (comptime std.mem.eql(u8, suffix, "InvalidHandle")) {
+                        // return py.raise(.Exception, "Tried to call {s} with an invalid handle. Maybe the connection was closed?", .{name});
+                        const message = std.fmt.allocPrintSentinel(
+                            self.ally,
+                            "Tried to call {s} with an invalid handle. Maybe the connection was closed?",
+                            .{name},
+                            0,
+                        ) catch |err_inner| switch (err_inner) {
+                            error.OutOfMemory => {
+                                _ = c.PyErr_NoMemory();
+                                return PyErr;
+                            },
+                        };
+                        defer self.ally.free(message);
+                        py.py.PyErr_SetString(
+                            excs.ProgrammingError,
+                            message.ptr,
+                        );
+                        return PyErr;
+                    }
+                    return py.raise(.Exception, "Encountered {s} while calling {s}\n", .{ suffix, name });
+                }
+                @compileError("Need to implement error handling for " ++ err_name);
+            },
+        }
+    }
 };
 const ConnectionCapsule = py.PyCapsule(EnvCon, "zodbc_con", EnvCon.deinit);
 
-const Stmt = struct {
+// TODO should probably rename to Cursor and cache descriptors
+pub const Stmt = struct {
     stmt: zodbc.Statement,
     /// Keep a reference to the connection capsule so it isn't
     /// accidentally garbage collected before all its statements
@@ -94,7 +207,7 @@ const Stmt = struct {
                 error.NumResultColsError,
                 error.NumResultColsSuccessWithInfo,
                 error.NumResultColsInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "NumResultCols", err_i, .{ .thread_state_ptr = &thread_state }),
+                => |err_i| return stmt.env_con.odbcErrToPy(stmt.stmt, "NumResultCols", err_i, .{ .thread_state_ptr = &thread_state }),
 
                 error.ColAttributeError,
                 error.ColAttributeSuccessWithInfo,
@@ -342,10 +455,12 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
     // Maybe better to discard individual result sets?
     cur.stmt.closeCursor() catch {};
 
-    const apd = try zodbc.Descriptor.AppParamDesc.fromStatement(cur.stmt);
-    const ipd = try zodbc.Descriptor.ImpParamDesc.fromStatement(cur.stmt);
+    const apd = zodbc.Descriptor.AppParamDesc.fromStatement(cur.stmt) catch |err|
+        return cur.env_con.odbcErrToPy(cur.stmt, "GetStmtAttr", err, .{ .thread_state_ptr = &thread_state });
+    const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(cur.stmt) catch |err|
+        return cur.env_con.odbcErrToPy(cur.stmt, "GetStmtAttr", err, .{ .thread_state_ptr = &thread_state });
     try put_common.bindList(
-        cur.stmt,
+        cur,
         ipd,
         apd,
         params,
@@ -559,10 +674,10 @@ pub fn nextset(cur_obj: Obj) !bool {
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
     cur.stmt.moreResults() catch |err| switch (err) {
         error.MoreResultsNoData => return false,
-        else => return utils.odbcErrToPy(cur.stmt, "MoreResults", err, .{ .thread_state_ptr = &thread_state }),
+        else => return cur.env_con.odbcErrToPy(cur.stmt, "MoreResults", err, .{ .thread_state_ptr = &thread_state }),
     };
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "RowCount", err, .{ .thread_state_ptr = &thread_state });
+        return cur.env_con.odbcErrToPy(cur.stmt, "RowCount", err, .{ .thread_state_ptr = &thread_state });
 
     return true;
 }
@@ -639,7 +754,7 @@ pub fn executemany_arrow(cur_obj: Obj, query: []const u8, schema_caps: Obj, arra
 
     errdefer cur.stmt.free(.reset_params) catch {};
     put_arrow.executeMany(
-        cur.stmt,
+        cur,
         query,
         schema_batch,
         array_batch,

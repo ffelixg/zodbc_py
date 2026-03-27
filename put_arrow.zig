@@ -383,13 +383,14 @@ pub fn batchToParams(
 }
 
 pub fn executeMany(
-    stmt: zodbc.Statement,
+    cur: *const @import("_zodbc.zig").Stmt,
     query: []const u8,
     batch_schema: *arrow.ArrowSchema,
     batch_array: *arrow.ArrowArray,
     ally: std.mem.Allocator,
     thread_state: *?*c.PyThreadState,
 ) !void {
+    const stmt = cur.stmt;
     var prepared: bool = false;
     const n_params: usize = @intCast(batch_array.n_children);
     std.debug.assert(batch_schema.n_children == n_params);
@@ -412,7 +413,7 @@ pub fn executeMany(
     defer deinitParams(&param_list, ally);
 
     try bindList(
-        stmt,
+        cur,
         ipd,
         apd,
         param_list,
