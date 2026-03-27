@@ -7,6 +7,8 @@ if typing.TYPE_CHECKING:
 else:
     pyarrow = None
 
+native_uuid: bool = False
+
 
 class ArrowTVPType:
     table_name: str
@@ -225,10 +227,10 @@ class Cursor:
         return pyarrow.Table.from_batches(batches, schema=batches[0].schema)
 
     def fetchtuples(self, n: int | None = None) -> list[tuple[typing.Any]]:
-        return _zodbc.fetchtuples(self._cursor, n)  # type: ignore
+        return _zodbc.fetchtuples(self._cursor, n, native_uuid)  # type: ignore
 
     def fetchdicts(self, n: int | None = None) -> list[dict[str, typing.Any]]:
-        return _zodbc.fetchdicts(self._cursor, n)  # type: ignore
+        return _zodbc.fetchdicts(self._cursor, n, native_uuid)  # type: ignore
 
     def fetchnamed(self, n: int | None = None) -> list[Row]:
         return [

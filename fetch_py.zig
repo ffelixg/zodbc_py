@@ -116,6 +116,7 @@ pub fn fetch_py(
         .tuple => void,
         .named => *c.PyTypeObject,
     },
+    native_uuid: bool,
 ) !Obj {
     var rows = try std.ArrayListUnmanaged(Obj).initCapacity(
         allocator,
@@ -157,7 +158,7 @@ pub fn fetch_py(
         },
         inline else => |conv| {
             const py_val = if (res.borrowed_row[i_col]) |bytes|
-                try odbcToPy(bytes, conv, py_funcs)
+                try odbcToPy(bytes, conv, py_funcs, native_uuid)
             else
                 c.Py_NewRef(c.Py_None());
             switch (row_type) {
@@ -201,6 +202,7 @@ inline fn odbcToPy(
     bytes: []u8,
     comptime conv: Conversions.Tags,
     py_funcs: *const PyFuncs,
+    native_uuid: bool,
 ) !Obj {
     const val = Conversions.asTypeValue(conv, bytes);
 
@@ -270,11 +272,16 @@ inline fn odbcToPy(
         },
         .guid => {
             const asbytes: [16]u8 = @bitCast(val);
-            const pybytes: Obj = c.PyBytes_FromStringAndSize(
-                &asbytes,
-                asbytes.len,
-            ) orelse return py.PyErr;
-            return try pyCall(py_funcs.cls_uuid, .{ null, null, pybytes });
+            if (native_uuid) {
+                const pybytes: Obj = c.PyBytes_FromStringAndSize(
+                    &asbytes,
+                    asbytes.len,
+                ) orelse return py.PyErr;
+                return try pyCall(py_funcs.cls_uuid, .{ null, null, pybytes });
+            } else {
+                const hex_bytes = fmt.uuidToString(val);
+                return py.zig_to_py(@as([]const u8, &hex_bytes));
+            }
         },
         .numeric => {
             const dec_buf, const dec_start, const dec_end = try fmt.decToString(val);

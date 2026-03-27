@@ -390,7 +390,7 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
         return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, .{ .thread_state_ptr = &thread_state });
 }
 
-pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize) !Obj {
+pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     const cur = try StmtCapsule.read_capsule(cur_obj);
     if (cur.result_set == null) {
         cur.result_set = try .init(cur, cur.env_con.ally);
@@ -404,10 +404,11 @@ pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize) !Obj {
         .tuple,
         void{},
         void{},
+        native_uuid,
     );
 }
 
-pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize) !Obj {
+pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     const cur = try StmtCapsule.read_capsule(cur_obj);
     if (cur.result_set == null) {
         cur.result_set = try .init(cur, cur.env_con.ally);
@@ -435,10 +436,11 @@ pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize) !Obj {
         .dict,
         names,
         void{},
+        native_uuid,
     );
 }
 
-pub fn fetchnamed(cur_obj: Obj, n_rows: ?usize) !Obj {
+pub fn fetchnamed(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     const cur = try StmtCapsule.read_capsule(cur_obj);
     if (cur.result_set == null) {
         cur.result_set = try .init(cur, cur.env_con.ally);
@@ -452,6 +454,7 @@ pub fn fetchnamed(cur_obj: Obj, n_rows: ?usize) !Obj {
         .named,
         void{},
         try cur.result_set.?.tupleType(),
+        native_uuid,
     );
 }
 
