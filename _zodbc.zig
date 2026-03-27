@@ -667,3 +667,35 @@ pub fn column_names(cur_obj: Obj) !?[][:0]const u8 {
     }
     return try cur.result_set.?.columnNames();
 }
+
+pub fn drivers(ally: std.mem.Allocator) ![][]const u8 {
+    const env = try zodbc.Environment.init(.v3_80);
+    defer env.deinit() catch {};
+    var list = try std.ArrayListUnmanaged([]const u8).initCapacity(ally, 5);
+
+    var buf: [4096]u16 = undefined;
+    var direction: u8 = zodbc.c.SQL_FETCH_FIRST;
+    var n_fetched: i16 = 0;
+    while (true) {
+        switch (zodbc.c.SQLDriversW(
+            env.handle().?,
+            direction,
+            &buf,
+            @intCast(buf.len),
+            &n_fetched,
+            null,
+            0,
+            null,
+        )) {
+            zodbc.c.SQL_SUCCESS, zodbc.c.SQL_SUCCESS_WITH_INFO => {},
+            zodbc.c.SQL_NO_DATA => break,
+            else => return error.@"SQLDriversW error",
+        }
+        direction = zodbc.c.SQL_FETCH_NEXT;
+        try list.append(
+            ally,
+            try std.unicode.wtf16LeToWtf8Alloc(ally, buf[0..@intCast(n_fetched)]),
+        );
+    }
+    return list.items;
+}

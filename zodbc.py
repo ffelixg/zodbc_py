@@ -309,6 +309,13 @@ class Cursor:
         ]
 
 
+def drivers() -> list[str]:
+    """
+    Return a list of available ODBC drivers.
+    """
+    return _zodbc.drivers()  # type: ignore
+
+
 SQLWCHAR_SIZE = 2
 SQL_ACCESSIBLE_PROCEDURES = 20
 SQL_ACCESSIBLE_TABLES = 19
