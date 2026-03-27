@@ -8,6 +8,8 @@ else:
     pyarrow = None
 
 native_uuid: bool = False
+version: str = "0.9.2"
+lowercase: bool = False
 
 
 class ArrowTVPType:
@@ -154,6 +156,18 @@ class Connection:
         """
         return self.cursor().execute(query, *params)
 
+    def setdecoding(self, *args, **kwargs) -> None:
+        """
+        Does nothing. Correct decoding is handled automatically.
+        """
+        pass
+
+    def setencoding(self, *args, **kwargs) -> None:
+        """
+        Does nothing. Correct encoding is handled automatically.
+        """
+        pass
+
 
 def connect(
     constr: str,
@@ -236,8 +250,11 @@ class Cursor:
         return [
             Row(
                 row,
-                self.description,
-                {column[0]: index for index, column in enumerate(self.description)},
+                self.description or [],
+                {
+                    column[0]: index
+                    for index, column in enumerate(self.description or [])
+                },
             )
             for row in self.fetchtuples(n)
         ]
@@ -301,16 +318,20 @@ class Cursor:
         return _zodbc.rowcount(self._cursor)  # type: ignore
 
     @property
-    def column_names(self) -> None | list[str]:
-        return _zodbc.column_names(self._cursor)  # type: ignore
+    def column_names(self) -> list[str] | None:
+        names = _zodbc.column_names(self._cursor)  # type: ignore
+        if lowercase:
+            return [name.lower() for name in names]
+        else:
+            return names
 
     @property
-    def description(self) -> list[tuple[str, None, None, None, None, None, None]]:
+    def description(
+        self,
+    ) -> list[tuple[str, None, None, None, None, None, None]] | None:
         "Only provides the column names, other fields are None."
-        return [
-            (name, None, None, None, None, None, None)
-            for name in _zodbc.column_names(self._cursor)
-        ]
+        if names := self.column_names:
+            return [(name, None, None, None, None, None, None) for name in names]
 
     @property
     def noscan(self) -> bool:
