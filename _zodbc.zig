@@ -677,6 +677,7 @@ pub fn drivers(ally: std.mem.Allocator) ![][]const u8 {
     var direction: u8 = zodbc.c.SQL_FETCH_FIRST;
     var n_fetched: i16 = 0;
     while (true) {
+        // TODO put this in zodbc
         switch (zodbc.c.SQLDriversW(
             env.handle().?,
             direction,
@@ -698,4 +699,44 @@ pub fn drivers(ally: std.mem.Allocator) ![][]const u8 {
         );
     }
     return list.items;
+}
+
+pub fn dataSources(ally: std.mem.Allocator) !struct { keys: [][]const u8, vals: [][]const u8 } {
+    const env = try zodbc.Environment.init(.v3_80);
+    defer env.deinit() catch {};
+    var keys = try std.ArrayListUnmanaged([]const u8).initCapacity(ally, 5);
+    var vals = try std.ArrayListUnmanaged([]const u8).initCapacity(ally, 5);
+
+    var buf_key: [4096]u16 = undefined;
+    var buf_val: [4096]u16 = undefined;
+    var n_fetched_key: i16 = 0;
+    var n_fetched_val: i16 = 0;
+    var direction: u8 = zodbc.c.SQL_FETCH_FIRST;
+    while (true) {
+        // TODO put this in zodbc
+        switch (zodbc.c.SQLDataSourcesW(
+            env.handle().?,
+            direction,
+            &buf_key,
+            @intCast(buf_key.len),
+            &n_fetched_key,
+            &buf_val,
+            @intCast(buf_val.len),
+            &n_fetched_val,
+        )) {
+            zodbc.c.SQL_SUCCESS, zodbc.c.SQL_SUCCESS_WITH_INFO => {},
+            zodbc.c.SQL_NO_DATA => break,
+            else => return error.@"SQLDataSourcesW error",
+        }
+        direction = zodbc.c.SQL_FETCH_NEXT;
+        try keys.append(
+            ally,
+            try std.unicode.wtf16LeToWtf8Alloc(ally, buf_key[0..@intCast(n_fetched_key)]),
+        );
+        try vals.append(
+            ally,
+            try std.unicode.wtf16LeToWtf8Alloc(ally, buf_val[0..@intCast(n_fetched_val)]),
+        );
+    }
+    return .{ .keys = keys.items, .vals = vals.items };
 }

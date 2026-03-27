@@ -48,7 +48,7 @@ class Row(tuple):
         cls,
         values: tuple[typing.Any, ...],
         cursor_description: list[tuple[str, None, None, None, None, None, None]],
-        _name_to_index: dict[str, int] | None,
+        _name_to_index: dict[str, int],
     ) -> "Row":
         self = super().__new__(cls, values)
         self.cursor_description = cursor_description
@@ -190,8 +190,10 @@ class Cursor:
         Execute a SQL query.
         """
         if len(params) == 1 and isinstance(params[0], (list, tuple, dict)):
-            params = params[0]
-        _zodbc.execute(self._cursor, query, params)
+            params_norm = params[0]
+        else:
+            params_norm = params
+        _zodbc.execute(self._cursor, query, params_norm)
         return self
 
     def executemany_arrow(self, query: str, batch: "pyarrow.RecordBatch") -> "Cursor":
@@ -314,6 +316,14 @@ def drivers() -> list[str]:
     Return a list of available ODBC drivers.
     """
     return _zodbc.drivers()  # type: ignore
+
+
+def dataSources() -> dict[str, str]:
+    """
+    Return a list of available ODBC data sources as (name, description) tuples.
+    """
+    sources = _zodbc.dataSources()  # type: ignore
+    return dict(zip(sources.keys, sources.vals))
 
 
 SQLWCHAR_SIZE = 2
