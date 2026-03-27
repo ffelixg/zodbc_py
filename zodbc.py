@@ -40,6 +40,31 @@ class Datetime2_7_Fetch(IntEnum):
     nano = 3
 
 
+class Row(tuple):
+    cursor_description: list[tuple[str, None, None, None, None, None, None]]
+    _name_to_index: dict[str, int]
+
+    def __new__(
+        cls,
+        values: tuple[typing.Any, ...],
+        cursor_description: list[tuple[str, None, None, None, None, None, None]],
+        _name_to_index: dict[str, int] | None,
+    ) -> "Row":
+        self = super().__new__(cls, values)
+        self.cursor_description = cursor_description
+        self._name_to_index = _name_to_index
+        return self
+
+    def __getattribute__(self, name: str) -> typing.Any:
+        _name_to_index = object.__getattribute__(self, "_name_to_index")
+        try:
+            index = _name_to_index[name]
+        except KeyError:
+            return object.__getattribute__(self, name)
+        else:
+            return self[index]
+
+
 class Connection:
     def __init__(self, constr: str, autocommit: bool = False) -> None:
         self._con = _zodbc.connect(
@@ -203,13 +228,20 @@ class Cursor:
     def fetchdicts(self, n: int | None = None) -> list[dict[str, typing.Any]]:
         return _zodbc.fetchdicts(self._cursor, n)  # type: ignore
 
-    def fetchnamed(self, n: int | None = None) -> list[typing.Any]:
-        return _zodbc.fetchnamed(self._cursor, n)  # type: ignore
+    def fetchnamed(self, n: int | None = None) -> list[Row]:
+        return [
+            Row(
+                row,
+                self.description,
+                {column[0]: index for index, column in enumerate(self.description)},
+            )
+            for row in self.fetchtuples(n)
+        ]
 
-    def fetchmany(self, n: int | None = None) -> list[tuple[typing.Any]]:
-        return _zodbc.fetchnamed(self._cursor, n)  # type: ignore
+    def fetchmany(self, n: int | None = None) -> list[Row]:
+        return self.fetchnamed(n)
 
-    def fetchone(self) -> tuple[typing.Any] | None:
+    def fetchone(self) -> Row | None:
         one = self.fetchmany(1)
         if one:
             return one[0]
@@ -224,13 +256,13 @@ class Cursor:
         else:
             return None
 
-    def fetchall(self) -> list[tuple[typing.Any]]:
+    def fetchall(self) -> list[Row]:
         return self.fetchmany()
 
     def __iter__(self) -> "Cursor":
         return self
 
-    def __next__(self) -> tuple[typing.Any]:
+    def __next__(self) -> Row:
         if row := self.fetchone():
             return row
         else:
