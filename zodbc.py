@@ -7,6 +7,13 @@ if typing.TYPE_CHECKING:
 else:
     pyarrow = None
 
+try:
+    # TODO wth is happening if we don't do this
+    # Inconsistency detected by ld.so: ../elf/dl-tls.c: 1199: _dl_add_to_slotinfo: Assertion `idx == 0' failed!
+    import pyarrow as _
+except ImportError:
+    pass
+
 native_uuid: bool = False
 version: str = "0.9.2"
 lowercase: bool = False
@@ -183,6 +190,8 @@ def connect(
 
 
 class Cursor:
+    fast_executemany: bool = False
+
     def __init__(
         self,
         con: Connection,
@@ -218,6 +227,23 @@ class Cursor:
         """
         _zodbc.executemany_arrow(self._cursor, query, *batch.__arrow_c_array__())
         return self
+
+    def executemany(self, query: str, params: typing.Iterable[typing.Sequence]) -> None:
+        if self.fast_executemany:
+            import pyarrow
+
+            columns = list(zip(*params))
+            try:
+                batch = pyarrow.RecordBatch.from_pydict(
+                    {f"col{i_col}": col for i_col, col in enumerate(columns)}
+                )
+            except pyarrow.ArrowInvalid as e:
+                raise Error(*e.args) from None
+
+            self.executemany_arrow(query, batch)
+        else:
+            for param in params:
+                self.execute(query, param)
 
     def arrow_batch(self, n_rows: int) -> "pyarrow.RecordBatch":
         import pyarrow
@@ -340,6 +366,9 @@ class Cursor:
     @noscan.setter
     def noscan(self, value: bool) -> None:
         _zodbc.setNoScan(self._cursor, value)  # type: ignore
+
+    def commit(self) -> None:
+        self.connection.commit()
 
 
 def drivers() -> list[str]:
