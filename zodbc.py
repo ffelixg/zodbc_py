@@ -310,6 +310,14 @@ class Cursor:
             for name in _zodbc.column_names(self._cursor)
         ]
 
+    @property
+    def noscan(self) -> bool:
+        return _zodbc.getNoScan(self._cursor)  # type: ignore
+
+    @noscan.setter
+    def noscan(self, value: bool) -> None:
+        _zodbc.setNoScan(self._cursor, value)  # type: ignore
+
 
 def drivers() -> list[str]:
     """

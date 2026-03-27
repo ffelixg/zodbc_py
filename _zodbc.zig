@@ -744,3 +744,16 @@ pub fn dataSources(ally: std.mem.Allocator) !struct { keys: [][]const u8, vals: 
     }
     return .{ .keys = keys.items, .vals = vals.items };
 }
+
+pub fn getNoScan(cur_obj: Obj) !bool {
+    const cur = try StmtCapsule.read_capsule(cur_obj);
+    return switch (try cur.stmt.getStmtAttr(.noscan)) {
+        .on => true,
+        .off => false,
+    };
+}
+
+pub fn setNoScan(cur_obj: Obj, noscan: bool) !void {
+    const cur = try StmtCapsule.read_capsule(cur_obj);
+    try cur.stmt.setStmtAttr(.noscan, if (noscan) .on else .off);
+}
