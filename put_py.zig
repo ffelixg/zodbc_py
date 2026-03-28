@@ -96,15 +96,6 @@ pub fn toParams(
     var thread_state_inner: ?*c.PyThreadState = null;
     const thread_state = &thread_state_inner;
 
-    const seq_or_dict: enum { seq, dict } = if ( //
-        c.PySequence_Check(py_params) == 1 //
-        and c.PyBytes_Check(py_params) != 1 //
-        and c.PyUnicode_Check(py_params) != 1 //
-        ) .seq else if (c.PyDict_Check(py_params) == 1) .dict else return py.raise(
-            .TypeError,
-            "Parameters must be a sequence or dict",
-            .{},
-        );
     const n_params = std.math.cast(usize, c.PyObject_Length(py_params)) orelse return error.PyErr;
 
     var params: ParamList = try .initCapacity(allocator, n_params);
@@ -113,28 +104,9 @@ pub fn toParams(
     if (n_params == 0)
         return params;
 
-    const items_iter = if (seq_or_dict == .dict) blk: {
-        const py_items = c.PyObject_CallMethod(py_params, "items", "") orelse return error.PyErr;
-        defer c.Py_DECREF(py_items);
-        break :blk c.PyObject_GetIter(py_items) orelse return error.PyErr;
-    } else null;
-    defer if (items_iter) |iter| c.Py_DECREF(iter);
-
     for (0..n_params) |i_param| {
-        const py_val, const py_param_name = if (seq_or_dict == .seq) .{
-            c.PySequence_GetItem(py_params, @intCast(i_param)) orelse return error.PyErr,
-            null,
-        } else blk: {
-            const item = c.PyIter_Next(items_iter) orelse return error.PyErr;
-            defer c.Py_DECREF(item);
-            std.debug.assert(c.PyObject_Length(item) == 2);
-            break :blk .{
-                c.PySequence_GetItem(item, 1) orelse return error.PyErr,
-                c.PySequence_GetItem(item, 0) orelse return error.PyErr,
-            };
-        };
+        const py_val = c.PySequence_GetItem(py_params, @intCast(i_param)) orelse return error.PyErr;
         defer c.Py_DECREF(py_val);
-        defer if (py_param_name) |pn| c.Py_DECREF(pn);
 
         const is_null = switch (c.Py_IsNone(py_val)) {
             1 => true,
@@ -436,14 +408,6 @@ pub fn toParams(
         const param = &params.items[i_param];
         if (param.data) |buf| {
             param.ind[0] = @intCast(buf.len);
-        }
-
-        if (py_param_name) |pn| {
-            var len: isize = 0;
-            const name = c.PyUnicode_AsUTF8AndSize(pn, &len) orelse return error.PyErr;
-            if (len < 0)
-                return error.PyErr;
-            param.name = try allocator.dupe(u8, name[0..@intCast(len)]);
         }
     }
 

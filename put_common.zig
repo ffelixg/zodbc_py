@@ -19,7 +19,6 @@ pub const Param = struct {
     ind: []i64,
     data: ?[]u8,
     ownership: enum { owned, borrowed, dae_u, dae_z, dae_U, dae_Z } = .owned,
-    name: ?[]u8 = null,
     misc: union(enum) {
         noinfo: void,
         varsize: void,
@@ -40,9 +39,6 @@ pub const Param = struct {
 
     pub fn deinit(param: *Param, ally: std.mem.Allocator) void {
         ally.free(param.ind);
-        if (param.name) |name| {
-            ally.free(name);
-        }
         if (param.data) |data| {
             switch (param.ownership) {
                 .owned => param.c_type.free(ally, data),
@@ -143,10 +139,6 @@ fn bindSingle(
             stmt.setStmtAttr(.ss_param_focus, 0) catch |err| return cur.env_con.odbcErrToPy(stmt, "SetStmtAttr", err, .{ .thread_state_ptr = thread_state });
         },
         else => {},
-    }
-
-    if (param.name) |name| {
-        ipd.setFieldString(coln, .name, name) catch |err| return cur.env_con.odbcErrToPy(ipd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
     }
 }
 

@@ -1,6 +1,7 @@
 import typing
 import _zodbc  # type: ignore
 from enum import IntEnum
+from collections.abc import Sequence
 
 if typing.TYPE_CHECKING:
     import pyarrow  # type: ignore
@@ -17,6 +18,10 @@ except ImportError:
 native_uuid: bool = False
 version: str = "0.9.2"
 lowercase: bool = False
+
+
+def _is_valid_row_type(row: typing.Any) -> bool:
+    return isinstance(row, Sequence) and not isinstance(row, (str, bytes))
 
 
 class ArrowTVPType:
@@ -223,7 +228,7 @@ class Cursor:
         """
         Execute a SQL query.
         """
-        if len(params) == 1 and isinstance(params[0], (list, tuple, dict)):
+        if len(params) == 1 and _is_valid_row_type(params[0]):
             params_norm = params[0]
         else:
             params_norm = params
@@ -244,10 +249,8 @@ class Cursor:
     def executemany(self, query: str, params: typing.Iterable[typing.Sequence]) -> None:
         def params_gen():
             for param in params:
-                if isinstance(param, str) or isinstance(param, bytes):
-                    raise ProgrammingError(
-                        "Tried to interpret string as sequence of parameters."
-                    )
+                if not _is_valid_row_type(param):
+                    raise ProgrammingError("Invalid parameter type")
                 yield param
 
         params_iter = params_gen()
