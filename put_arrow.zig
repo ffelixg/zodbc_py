@@ -383,7 +383,7 @@ pub fn batchToParams(
 }
 
 pub fn executeMany(
-    cur: *const @import("_zodbc.zig").Stmt,
+    cur: *const @import("Cursor.zig"),
     query: []const u8,
     batch_schema: *arrow.ArrowSchema,
     batch_array: *arrow.ArrowArray,

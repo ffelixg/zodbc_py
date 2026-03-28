@@ -72,7 +72,7 @@ pub fn deinitParams(params: *ParamList, allocator: std.mem.Allocator) void {
 
 fn bindSingle(
     i_param: usize,
-    cur: *const @import("_zodbc.zig").Stmt,
+    cur: *const @import("Cursor.zig"),
     // stmt: zodbc.Statement,
     ipd: zodbc.Descriptor.ImpParamDesc,
     apd: zodbc.Descriptor.AppParamDesc,
@@ -143,7 +143,7 @@ fn bindSingle(
 }
 
 pub fn bindList(
-    cur: *const @import("_zodbc.zig").Stmt,
+    cur: *const @import("Cursor.zig"),
     ipd: zodbc.Descriptor.ImpParamDesc,
     apd: zodbc.Descriptor.AppParamDesc,
     param_list: ParamList,
