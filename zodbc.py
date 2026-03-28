@@ -242,10 +242,23 @@ class Cursor:
         return self
 
     def executemany(self, query: str, params: typing.Iterable[typing.Sequence]) -> None:
+        def params_gen():
+            for param in params:
+                if isinstance(param, str) or isinstance(param, bytes):
+                    raise ProgrammingError(
+                        "Tried to interpret string as sequence of parameters."
+                    )
+                yield param
+
+        params_iter = params_gen()
+
         if self.fast_executemany:
             import pyarrow
 
-            columns = list(zip(*params))
+            try:
+                columns = list(zip(*params_iter, strict=True))
+            except ValueError as e:
+                raise ProgrammingError(*e.args) from None
             try:
                 batch = pyarrow.RecordBatch.from_pydict(
                     {f"col{i_col}": col for i_col, col in enumerate(columns)}
@@ -255,7 +268,7 @@ class Cursor:
 
             self.executemany_arrow(query, batch)
         else:
-            for param in params:
+            for param in params_iter:
                 self.execute(query, param)
 
     def arrow_batch(self, n_rows: int) -> "pyarrow.RecordBatch":

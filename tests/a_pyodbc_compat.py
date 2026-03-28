@@ -132,3 +132,24 @@ def test_cursor_messages_with_fast_executemany(cursor: pyodbc.Cursor):
 #     assert row[:-1] == (1, 2, 3)
 #     assert row[0:3] == (1, 2, 3)
 #     assert row[:] is row
+
+
+def test_invalid_param(cursor: pyodbc.Cursor):
+    with pytest.raises(pyodbc.Error, match="Invalid parameter type."):
+        cursor.execute("select ? [a]", [{1, 2, 3}])
+
+
+
+def test_sets_execute(cursor: pyodbc.Cursor):
+    # Only lists and tuples are allowed.
+    cursor.execute("create table t1 (word varchar (100))")
+
+    words = {'a', 'vbv', 'c'}
+
+    with pytest.raises(pyodbc.ProgrammingError):
+        cursor.execute("insert into t1 (word) values (?)", words)
+
+    # cursor.fast_executemany = True
+    # cursor.executemany("insert into t1 (word) values (?)", words)
+    with pytest.raises(pyodbc.ProgrammingError):
+        cursor.executemany("insert into t1 (word) values (?)", words)

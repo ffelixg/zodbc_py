@@ -70,7 +70,7 @@ pub const Conv = enum {
         }) {
             return .arrow_table;
         } else {
-            return error.CouldNotFindConversion;
+            return error.CannotConvertPythonParameterDataType;
         }
     }
 };

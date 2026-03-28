@@ -481,14 +481,23 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
     }
 
     var prepared = false;
-    var params = try put_py.toParams(
+    var params = put_py.toParams(
         cur.stmt,
         py_params,
         cur.env_con.ally,
         cur.env_con.py_funcs,
         &prepared,
         query,
-    );
+    ) catch |err| switch (err) {
+        error.CannotConvertPythonParameterDataType => {
+            c.PyErr_SetString(
+                cur.env_con.py_mod_globals.errors.ProgrammingError,
+                "Invalid parameter type.",
+            );
+            return PyErr;
+        },
+        else => return err,
+    };
     defer put_common.deinitParams(&params, cur.env_con.ally);
 
     var thread_state = c.PyEval_SaveThread();
