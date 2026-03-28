@@ -105,16 +105,10 @@ pub fn fetch_py(
     allocator: std.mem.Allocator,
     n_rows: ?usize,
     py_funcs: *const PyFuncs,
-    comptime row_type: enum { tuple, dict, named },
+    comptime row_type: enum { tuple, dict },
     names: switch (row_type) {
         .dict => [][:0]const u8,
         .tuple => void,
-        .named => void,
-    },
-    named_tuple_type: switch (row_type) {
-        .dict => void,
-        .tuple => void,
-        .named => *c.PyTypeObject,
     },
     native_uuid: bool,
 ) !Obj {
@@ -140,7 +134,6 @@ pub fn fetch_py(
                 switch (row_type) {
                     .tuple => c.PyTuple_New(@intCast(res.n_cols)) orelse return py.PyErr,
                     .dict => c.PyDict_New() orelse return py.PyErr,
-                    .named => c.PyStructSequence_New(named_tuple_type) orelse return py.PyErr,
                 },
             );
             std.debug.assert(i_col == 0);
@@ -175,13 +168,6 @@ pub fn fetch_py(
                         names[i_col].ptr,
                         py_val,
                     ) != 0) return py.PyErr;
-                },
-                .named => {
-                    c.PyStructSequence_SetItem(
-                        rows.items[i_row],
-                        @intCast(i_col),
-                        py_val,
-                    );
                 },
             }
             i_col += 1;

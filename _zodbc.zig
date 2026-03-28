@@ -191,7 +191,6 @@ pub const Stmt = struct {
         result_set: zodbc.ResultSet,
         stmt: *const Stmt,
         cache_column_names: ?std.ArrayListUnmanaged([:0]const u8) = null,
-        cache_tuple_type: ?*c.PyTypeObject = null,
         cache_fetch_py_state: ?FetchPy = null,
         cache_fetch_arrow_state: ?FetchArrow = null,
 
@@ -252,9 +251,6 @@ pub const Stmt = struct {
                 }
                 names.deinit(self.stmt.env_con.ally);
             }
-            if (self.cache_tuple_type) |tp| {
-                c.Py_DECREF(@ptrCast(@alignCast(tp)));
-            }
             if (self.cache_fetch_py_state) |fp| {
                 fp.deinit(self.stmt.env_con.ally);
             }
@@ -288,34 +284,6 @@ pub const Stmt = struct {
             }
             self.cache_column_names = names;
             return names.items;
-        }
-
-        pub fn tupleType(self: *@This()) !*c.PyTypeObject {
-            if (self.cache_tuple_type) |tp| {
-                return tp;
-            }
-            const names = try self.columnNames();
-            const fields = try self.stmt.env_con.ally.alloc(c.PyStructSequence_Field, names.len + 1);
-            defer self.stmt.env_con.ally.free(fields);
-            fields[fields.len - 1] = c.PyStructSequence_Field{ .doc = null, .name = null };
-            for (names, 0..) |name, i_name| {
-                fields[i_name] = .{
-                    .doc = null,
-                    // .name = name.ptr,
-                    // TODO don't do that
-                    .name = (try std.heap.c_allocator.dupeZ(u8, name)).ptr,
-                };
-            }
-
-            var desc: c.PyStructSequence_Desc = .{
-                .doc = "Rows from a zodbc query",
-                .n_in_sequence = @intCast(fields.len - 1),
-                .name = "zodbc.Row",
-                .fields = fields.ptr,
-            };
-            const tp = c.PyStructSequence_NewType(&desc) orelse return PyErr;
-            self.cache_tuple_type = tp;
-            return tp;
         }
 
         pub fn fetchPyState(self: *@This()) !FetchPy {
@@ -570,7 +538,6 @@ pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
         &cur.env_con.py_funcs,
         .tuple,
         void{},
-        void{},
         native_uuid,
     );
 }
@@ -602,25 +569,6 @@ pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
         &cur.env_con.py_funcs,
         .dict,
         names,
-        void{},
-        native_uuid,
-    );
-}
-
-pub fn fetchnamed(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.env_con.ally);
-    }
-    return fetch_py(
-        &try cur.result_set.?.fetchPyState(),
-        &cur.result_set.?.result_set,
-        cur.env_con.ally,
-        n_rows,
-        &cur.env_con.py_funcs,
-        .named,
-        void{},
-        try cur.result_set.?.tupleType(),
         native_uuid,
     );
 }
