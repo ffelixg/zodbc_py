@@ -228,7 +228,9 @@ class Cursor:
         Execute a SQL query.
         """
         self.messages.clear()
-        _zodbc.executemany_arrow(self._cursor, query, *batch.__arrow_c_array__(), self.messages)
+        _zodbc.executemany_arrow(
+            self._cursor, query, *batch.__arrow_c_array__(), self.messages
+        )
         return self
 
     def executemany(self, query: str, params: typing.Iterable[typing.Sequence]) -> None:
@@ -372,6 +374,9 @@ class Cursor:
 
     def commit(self) -> None:
         self.connection.commit()
+
+    def skip(self, n_rows: int) -> None:
+        _zodbc.skip(self._cursor, n_rows)  # type: ignore
 
 
 def drivers() -> list[str]:

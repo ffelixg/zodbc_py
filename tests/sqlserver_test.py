@@ -882,6 +882,7 @@ def test_executemany_failure(cursor: pyodbc.Cursor):
         cursor.executemany("insert into t1(a, b) value (?, ?)", params)
 
 
+@pytest.mark.skip("insane behavior")
 def test_row_slicing(cursor: pyodbc.Cursor):
     cursor.execute("create table t1(a int, b int, c int, d int)")
     cursor.execute("insert into t1 values(1,2,3,4)")

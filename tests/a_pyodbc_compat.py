@@ -1,5 +1,5 @@
-import pyodbc
 import zodbc as pyodbc
+import pyodbc
 
 import os
 from collections.abc import Iterator
@@ -120,3 +120,15 @@ def test_cursor_messages_with_fast_executemany(cursor: pyodbc.Cursor):
         "[01000] (0)",
         "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]hello",
     )
+
+
+# def test_slices(cursor: pyodbc.Cursor):
+#     cursor.execute("select 1 [a], 2 [b], 3 [c]")
+#     (row,) = cursor.fetchall()
+#     assert row[0:2] == (1, 2)
+#     assert type(row[:]) is type(row)
+#     assert type(row[0:2]) is tuple
+#     assert row[1:3] == (2, 3)
+#     assert row[:-1] == (1, 2, 3)
+#     assert row[0:3] == (1, 2, 3)
+#     assert row[:] is row

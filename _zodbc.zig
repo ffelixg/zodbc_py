@@ -599,6 +599,18 @@ pub fn fetchnamed(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     );
 }
 
+pub fn skip(cur_obj: Obj, n_rows: usize) !void {
+    const cur = try StmtCapsule.read_capsule(cur_obj);
+    if (cur.result_set == null) {
+        cur.result_set = try .init(cur, cur.env_con.ally);
+    }
+    for (0..n_rows) |_| {
+        if (try cur.result_set.?.result_set.borrowRow() == null) {
+            return;
+        }
+    }
+}
+
 pub fn exp_put(val: Obj, con: Obj) ![]const u8 {
     const env_con = try ConnectionCapsule.read_capsule(con);
     return @tagName(try @import("put_py.zig").Conv.fromValue(val, env_con.py_funcs));
