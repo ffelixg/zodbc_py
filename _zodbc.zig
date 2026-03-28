@@ -3,7 +3,6 @@ const builtin = @import("builtin");
 const py = @import("py");
 const zodbc = @import("zodbc");
 const utils = @import("utils.zig");
-const PyFuncs = @import("PyFuncs.zig");
 const FetchPy = @import("fetch_py.zig");
 const put_py = @import("put_py.zig");
 const fetch_py = FetchPy.fetch_py;
@@ -13,148 +12,11 @@ const put_common = @import("put_common.zig");
 const arrow = @import("arrow.zig");
 const c = py.py;
 const Obj = *c.PyObject;
+pub const Connection = @import("Connection.zig");
 
 const PyErr = py.PyErr;
 
-const DebugAllocator = std.heap.DebugAllocator(.{
-    .never_unmap = true,
-    .retain_metadata = true,
-    .safety = true,
-    .thread_safe = true,
-});
-
-const PyModGlobals = struct {
-    errors: struct {
-        Error: Obj,
-        DatabaseError: Obj,
-        DataError: Obj,
-        OperationalError: Obj,
-        IntegrityError: Obj,
-        InternalError: Obj,
-        InterfaceError: Obj,
-        ProgrammingError: Obj,
-        NotSupportedError: Obj,
-    },
-};
-
-pub const EnvCon = struct {
-    env: zodbc.Environment,
-    con: zodbc.Connection,
-    py_funcs: PyFuncs,
-    closed: bool = false,
-    dbg_allocator: if (builtin.mode == .Debug) *DebugAllocator else void,
-    ally: std.mem.Allocator,
-    py_mod_globals: PyModGlobals,
-
-    /// Only called via garbage collection
-    fn deinit(self: *EnvCon) callconv(.c) void {
-        if (!self.closed) {
-            self.con.endTran(.rollback) catch {};
-            self.con.disconnect() catch {};
-        }
-        self.py_funcs.deinit();
-        // TODO maybe use python warnings?
-        self.con.deinit() catch {};
-        self.env.deinit() catch {};
-        if (builtin.mode == .Debug) {
-            if (self.dbg_allocator.deinit() != .ok) @panic("Memory issue");
-            std.heap.c_allocator.destroy(self.dbg_allocator);
-        }
-    }
-
-    pub fn programmingError(self: *const EnvCon, comptime message: []const u8) error{PyErr} {
-        return utils.raise(
-            self.py_mod_globals.errors.ProgrammingError,
-            message,
-            .{},
-            null,
-        );
-    }
-
-    pub fn odbcErrToPy(
-        self: *const EnvCon,
-        has_handle: anytype,
-        comptime name: []const u8,
-        err: anytype,
-        opt: struct {
-            thread_state_ptr: ?*?*c.PyThreadState = null,
-        },
-    ) error{PyErr} {
-        if (opt.thread_state_ptr) |thread_state| {
-            if (thread_state.*) |ts| {
-                c.PyEval_RestoreThread(ts);
-                thread_state.* = null;
-            }
-        }
-
-        const excs = self.py_mod_globals.errors;
-        switch (err) {
-            inline else => |e| {
-                const err_name = @errorName(e);
-                if (comptime std.mem.eql(u8, err_name, "OutOfMemory"))
-                    return utils.pyOutOfMemory();
-                if (comptime std.mem.eql(u8, err_name, "InvalidWtf8")) {
-                    return utils.raise(@as(Obj, c.PyExc_UnicodeEncodeError), "Encoding error while calling {s}\n", .{name}, null);
-                }
-                if (comptime std.mem.eql(u8, err_name[0..name.len], name)) {
-                    const suffix = err_name[name.len..];
-                    if (comptime (std.mem.eql(u8, suffix, "Error") or std.mem.eql(u8, suffix, "SuccessWithInfo"))) {
-                        const recs = zodbc.getDiagRecs(
-                            has_handle,
-                            self.ally,
-                        ) catch {
-                            return utils.raise(excs.InternalError, "Failed to get odbc diagnostics for {s}", .{name}, null);
-                        };
-                        defer recs.deinit(self.ally);
-                        if (recs.items.len == 0) {
-                            return utils.raise(excs.InternalError, "Driver indicated {s} for {s} but did not provide diagnostic information", .{ suffix, name }, null);
-                        }
-                        const rec = recs.items[0];
-                        var exc: Obj = excs.InternalError;
-                        inline for (.{
-                            .{ "01002", excs.OperationalError },
-                            .{ "08001", excs.OperationalError },
-                            .{ "08003", excs.OperationalError },
-                            .{ "08004", excs.OperationalError },
-                            .{ "08007", excs.OperationalError },
-                            .{ "08S01", excs.OperationalError },
-                            .{ "0A000", excs.NotSupportedError },
-                            .{ "28000", excs.InterfaceError },
-                            .{ "40002", excs.IntegrityError },
-                            .{ "22", excs.DataError },
-                            .{ "23", excs.IntegrityError },
-                            .{ "24", excs.ProgrammingError },
-                            .{ "25", excs.ProgrammingError },
-                            .{ "42", excs.ProgrammingError },
-                            .{ "HY001", excs.OperationalError },
-                            .{ "HY014", excs.OperationalError },
-                            .{ "HYT00", excs.OperationalError },
-                            .{ "HYT01", excs.OperationalError },
-                            .{ "IM001", excs.InterfaceError },
-                            .{ "IM002", excs.InterfaceError },
-                            .{ "IM003", excs.InterfaceError },
-                        }) |state_exc_pair| {
-                            if (std.mem.eql(u8, rec.sql_state[0..state_exc_pair[0].len], state_exc_pair[0])) {
-                                exc = state_exc_pair[1];
-                            }
-                        }
-                        return utils.raise(
-                            exc,
-                            "[{s}]{s} (native: {}, caused by: {s})",
-                            .{ rec.sql_state, rec.message, rec.native_error, err_name },
-                            null,
-                        );
-                    } else if (comptime std.mem.eql(u8, suffix, "InvalidHandle")) {
-                        return self.programmingError("Tried to use an invalid handle. Maybe the connection was closed?");
-                    }
-                    return utils.raise(excs.InternalError, "Encountered {s} while calling {s}\n", .{ suffix, name }, null);
-                }
-                @compileError("Need to implement error handling for " ++ err_name);
-            },
-        }
-    }
-};
-const ConnectionCapsule = py.PyCapsule(EnvCon, "zodbc_con", EnvCon.deinit);
+const ConnectionCapsule = py.PyCapsule(Connection, "zodbc_con", Connection.deinit);
 
 // TODO should probably rename to Cursor and cache descriptors
 pub const Stmt = struct {
@@ -163,7 +25,7 @@ pub const Stmt = struct {
     /// accidentally garbage collected before all its statements
     env_con_caps: Obj,
     /// Borrowed reference
-    env_con: *const EnvCon,
+    env_con: *const Connection,
     dt7_fetch: utils.Dt7Fetch,
     rowcount: i64 = -1,
 
@@ -338,7 +200,7 @@ const StmtCapsule = py.PyCapsule(Stmt, "zodbc_stmt", Stmt.deinit);
 pub fn connect(
     constr: []const u8,
     autocommit: bool,
-    py_mod_globals: PyModGlobals,
+    py_mod_globals: Connection.PyModGlobals,
 ) !Obj {
     const env = try zodbc.Environment.init(.v3_80);
     errdefer env.deinit() catch {};
@@ -350,17 +212,17 @@ pub fn connect(
     con.connectWithString(constr) catch |err| return utils.odbcErrToPy(con, "DriverConnect", err, .{});
     errdefer con.disconnect() catch {};
 
-    const py_funcs = try PyFuncs.init();
+    const py_funcs = try Connection.PyFuncs.init();
     errdefer py_funcs.deinit();
 
     const dbg, const ally = if (builtin.mode == .Debug) blk: {
-        const dbg = std.heap.c_allocator.create(DebugAllocator) catch unreachable;
+        const dbg = std.heap.c_allocator.create(Connection.DebugAllocator) catch unreachable;
         dbg.* = .init;
         dbg.backing_allocator = std.heap.c_allocator;
         break :blk .{ dbg, dbg.allocator() };
     } else .{ void{}, std.heap.c_allocator };
 
-    return try ConnectionCapsule.create_capsule(EnvCon{
+    return try ConnectionCapsule.create_capsule(Connection{
         .env = env,
         .con = con,
         .py_funcs = py_funcs,
@@ -474,14 +336,14 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
             error.ExecuteSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
-            else => return utils.odbcErrToPy(cur.stmt, "Execute", err, .{ .thread_state_ptr = &thread_state, .env_con = cur.env_con }),
+            else => return cur.env_con.odbcErrToPy(cur.stmt, "Execute", err, .{ .thread_state_ptr = &thread_state }),
         };
     } else {
         cur.stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
             error.ExecDirectSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
-            else => return utils.odbcErrToPy(cur.stmt, "ExecDirect", err, .{ .thread_state_ptr = &thread_state, .env_con = cur.env_con }),
+            else => return cur.env_con.odbcErrToPy(cur.stmt, "ExecDirect", err, .{ .thread_state_ptr = &thread_state }),
         };
     }
 
@@ -570,7 +432,7 @@ pub fn exp_put(val: Obj, con: Obj) ![]const u8 {
     return @tagName(try @import("put_py.zig").Conv.fromValue(val, env_con.py_funcs));
 }
 
-fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, env_con: *const EnvCon) !Obj {
+fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, env_con: *const Connection) !Obj {
     const info = env_con.con.getInfoString(
         env_con.ally,
         tag,
@@ -580,7 +442,7 @@ fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, env_con: *const EnvCon
     return @call(.always_inline, py.zig_to_py, .{info});
 }
 
-fn info_to_py_other(tag: zodbc.odbc.info.InfoType, env_con: *const EnvCon, enum_as_int: bool) !Obj {
+fn info_to_py_other(tag: zodbc.odbc.info.InfoType, env_con: *const Connection, enum_as_int: bool) !Obj {
     switch (tag) {
         inline else => |tag_comp| {
             const info = env_con.con.getInfoComptime(

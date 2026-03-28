@@ -45,7 +45,6 @@ pub fn odbcErrToPy(
     err: anytype,
     opt: struct {
         thread_state_ptr: ?*?*c.PyThreadState = null,
-        env_con: ?*const @import("_zodbc.zig").EnvCon = null,
     },
 ) error{PyErr} {
     if (opt.thread_state_ptr) |thread_state| {
@@ -91,40 +90,6 @@ pub fn odbcErrToPy(
                         },
                     };
                     defer std.heap.c_allocator.free(message);
-                    if (opt.env_con) |env_con| {
-                        const excs = env_con.py_mod_globals.errors;
-                        inline for (.{
-                            .{ "01002", excs.OperationalError },
-                            .{ "08001", excs.OperationalError },
-                            .{ "08003", excs.OperationalError },
-                            .{ "08004", excs.OperationalError },
-                            .{ "08007", excs.OperationalError },
-                            .{ "08S01", excs.OperationalError },
-                            .{ "0A000", excs.NotSupportedError },
-                            .{ "28000", excs.InterfaceError },
-                            .{ "40002", excs.IntegrityError },
-                            .{ "22", excs.DataError },
-                            .{ "23", excs.IntegrityError },
-                            .{ "24", excs.ProgrammingError },
-                            .{ "25", excs.ProgrammingError },
-                            .{ "42", excs.ProgrammingError },
-                            .{ "HY001", excs.OperationalError },
-                            .{ "HY014", excs.OperationalError },
-                            .{ "HYT00", excs.OperationalError },
-                            .{ "HYT01", excs.OperationalError },
-                            .{ "IM001", excs.InterfaceError },
-                            .{ "IM002", excs.InterfaceError },
-                            .{ "IM003", excs.InterfaceError },
-                        }) |state_exc_pair| {
-                            if (std.mem.eql(u8, rec.sql_state[0..state_exc_pair[0].len], state_exc_pair[0])) {
-                                py.py.PyErr_SetString(
-                                    state_exc_pair[1],
-                                    message.ptr,
-                                );
-                                return PyErr;
-                            }
-                        }
-                    }
                     return py.raise(.Exception, "{s}: {s}", .{ err_name, message });
                 } else if (comptime std.mem.eql(u8, suffix, "InvalidHandle")) {
                     return py.raise(.Exception, "Tried to call {s} with an invalid handle. Maybe the connection was closed?", .{name});
