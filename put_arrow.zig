@@ -389,6 +389,7 @@ pub fn executeMany(
     batch_array: *arrow.ArrowArray,
     ally: std.mem.Allocator,
     thread_state: *?*c.PyThreadState,
+    messages: *c.PyObject,
 ) !void {
     const stmt = cur.stmt;
     var prepared: bool = false;
@@ -427,12 +428,14 @@ pub fn executeMany(
         stmt.execute() catch |err| switch (err) {
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
+            error.ExecuteSuccessWithInfo => try cur.collectMessages(messages, thread_state),
             else => return utils.odbcErrToPy(stmt, "Execute", err, .{ .thread_state_ptr = thread_state }),
         };
     } else {
         stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
+            error.ExecDirectSuccessWithInfo => try cur.collectMessages(messages, thread_state),
             else => return utils.odbcErrToPy(stmt, "ExecDirect", err, .{ .thread_state_ptr = thread_state }),
         };
     }

@@ -59,3 +59,64 @@ def test_row_cursor_description(cursor: pyodbc.Cursor):
     assert getattr(row, "a s d f") == 1
     with pytest.raises(AttributeError, match=".*Row' object has no attribute.*"):
         assert getattr(row, "a_s_d_f") == 1
+
+
+def test_cursor_messages_with_print(cursor: pyodbc.Cursor):
+    """
+    Ensure the Cursor.messages attribute is handled correctly with a simple PRINT statement.
+    """
+    assert not cursor.messages
+
+    # ascii / extended ascii / unicode / beyond BMP unicode
+    for msg in ("hello world", "a \xeb a", "b \u0394 b", "c \U0001f31c c"):
+        cursor.execute(f"PRINT N'{msg}'")  # note, unicode literal
+        messages = cursor.messages
+        assert isinstance(messages, list)
+        assert len(messages) == 1
+        assert isinstance(messages[0], tuple)
+        assert len(messages[0]) == 2
+        assert isinstance(messages[0][0], str)
+        assert isinstance(messages[0][1], str)
+        assert messages[0][0] == "[01000] (0)"
+        assert messages[0][1].endswith(msg)
+        assert messages[0] == (
+            "[01000] (0)",
+            f"[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]{msg}",
+        )
+
+    # maximum size message
+    # SQL Server PRINT statements are never more than 8000 characters
+    # https://docs.microsoft.com/en-us/sql/t-sql/language-elements/print-transact-sql#remarks
+    msg = "ABCDEFGH" * 1000
+    cursor.execute(f"PRINT '{msg}'")  # note, plain ascii literal
+    messages = cursor.messages
+    assert len(messages) == 1
+    assert messages[0][1].endswith(msg)
+    assert messages[0] == (
+        "[01000] (0)",
+        f"[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]{msg}",
+    )
+
+
+def test_cursor_messages_with_fast_executemany(cursor: pyodbc.Cursor):
+    """
+    Ensure the Cursor.messages attribute is set with fast_executemany=True.
+    """
+    cursor.execute("create table t2(id1 int, id2 int)")
+    cursor.commit()
+
+    cursor.fast_executemany = True
+    cursor.executemany(
+        "print 'hello';insert into t2(id1, id2) values (?, ?)",
+        [(10, 11), (20, 21)],
+    )
+    assert len(cursor.messages) == 2
+    assert all(m[1].endswith("hello") for m in cursor.messages)
+    assert cursor.messages[0] == (
+        "[01000] (0)",
+        "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]hello",
+    )
+    assert cursor.messages[1] == (
+        "[01000] (0)",
+        "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]hello",
+    )

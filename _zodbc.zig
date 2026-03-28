@@ -358,6 +358,32 @@ pub const Stmt = struct {
         try self.stmt.deinit();
         c.Py_DECREF(self.env_con_caps);
     }
+
+    pub fn collectMessages(self: *const Stmt, messages: Obj, thread_state: *?*c.PyThreadState) !void {
+        std.debug.assert(thread_state.* != null);
+        c.PyEval_RestoreThread(thread_state.*);
+        thread_state.* = null;
+        defer thread_state.* = c.PyEval_SaveThread();
+
+        const recs = zodbc.getDiagRecs(
+            self.stmt,
+            self.env_con.ally,
+        ) catch return;
+        defer recs.deinit(self.env_con.ally);
+        for (recs.items) |rec| {
+            const val1 = try std.fmt.allocPrint(
+                self.env_con.ally,
+                "[{s}] ({})",
+                .{ rec.sql_state, rec.native_error },
+            );
+            defer self.env_con.ally.free(val1);
+            const tuple = try py.zig_to_py(.{ val1, rec.message });
+            defer c.Py_DECREF(tuple);
+            if (py.py.PyList_Append(messages, tuple) != 0) {
+                return PyErr;
+            }
+        }
+    }
 };
 const StmtCapsule = py.PyCapsule(Stmt, "zodbc_stmt", Stmt.deinit);
 
@@ -428,7 +454,7 @@ pub fn cursor(con: Obj, datetime2_7_fetch: utils.Dt7Fetch) !Obj {
     });
 }
 
-pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
+pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !void {
     const cur = try StmtCapsule.read_capsule(cur_obj);
 
     if (cur.result_set) |*result_set| {
@@ -473,14 +499,14 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
         cur.stmt.execute() catch |err| switch (err) {
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
-            error.ExecuteSuccessWithInfo => {},
+            error.ExecuteSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
             else => return utils.odbcErrToPy(cur.stmt, "Execute", err, .{ .thread_state_ptr = &thread_state, .env_con = cur.env_con }),
         };
     } else {
         cur.stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
-            error.ExecDirectSuccessWithInfo => {},
+            error.ExecDirectSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
             else => return utils.odbcErrToPy(cur.stmt, "ExecDirect", err, .{ .thread_state_ptr = &thread_state, .env_con = cur.env_con }),
         };
     }
@@ -737,7 +763,13 @@ pub fn arrow_batch(cur_obj: Obj, n_rows: usize) !struct { Obj, Obj } {
     };
 }
 
-pub fn executemany_arrow(cur_obj: Obj, query: []const u8, schema_caps: Obj, array_caps: Obj) !void {
+pub fn executemany_arrow(
+    cur_obj: Obj,
+    query: []const u8,
+    schema_caps: Obj,
+    array_caps: Obj,
+    messages: Obj,
+) !void {
     const schema_batch = try arrow.SchemaCapsule.read_capsule(schema_caps);
     const array_batch = try arrow.ArrayCapsule.read_capsule(array_caps);
 
@@ -760,6 +792,7 @@ pub fn executemany_arrow(cur_obj: Obj, query: []const u8, schema_caps: Obj, arra
         array_batch,
         cur.env_con.ally,
         &thread_state,
+        messages,
     ) catch |err| switch (err) {
         error.PyErr => return PyErr,
         error.OutOfMemory => return utils.raise(.Exception, "Ran out of memory", .{}, &thread_state),

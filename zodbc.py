@@ -191,6 +191,7 @@ def connect(
 
 class Cursor:
     fast_executemany: bool = False
+    messages: list[tuple[str, str]] = []
 
     def __init__(
         self,
@@ -218,14 +219,16 @@ class Cursor:
             params_norm = params[0]
         else:
             params_norm = params
-        _zodbc.execute(self._cursor, query, params_norm)
+        self.messages.clear()
+        _zodbc.execute(self._cursor, query, params_norm, self.messages)
         return self
 
     def executemany_arrow(self, query: str, batch: "pyarrow.RecordBatch") -> "Cursor":
         """
         Execute a SQL query.
         """
-        _zodbc.executemany_arrow(self._cursor, query, *batch.__arrow_c_array__())
+        self.messages.clear()
+        _zodbc.executemany_arrow(self._cursor, query, *batch.__arrow_c_array__(), self.messages)
         return self
 
     def executemany(self, query: str, params: typing.Iterable[typing.Sequence]) -> None:
