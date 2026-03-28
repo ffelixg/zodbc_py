@@ -34,6 +34,11 @@ pub inline fn attrsToStruct(comptime T: type, obj: Obj) !T {
     return result;
 }
 
+pub fn pyOutOfMemory() error{PyErr} {
+    _ = c.PyErr_NoMemory();
+    return PyErr;
+}
+
 pub fn odbcErrToPy(
     has_handle: anytype,
     comptime name: []const u8,
@@ -157,5 +162,19 @@ pub fn raise(
         }
     }
 
-    return py.raise(exc, msg, args);
+    if (@TypeOf(exc) == Obj) {
+        const msg_formatted = std.fmt.allocPrintSentinel(
+            std.heap.c_allocator,
+            msg,
+            args,
+            0,
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return pyOutOfMemory(),
+        };
+        defer std.heap.c_allocator.free(msg_formatted);
+        c.PyErr_SetString(exc, msg_formatted);
+        return PyErr;
+    } else {
+        return py.raise(exc, msg, args);
+    }
 }

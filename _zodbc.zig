@@ -62,6 +62,15 @@ pub const EnvCon = struct {
         }
     }
 
+    pub fn programmingError(self: *const EnvCon, comptime message: []const u8) error{PyErr} {
+        return utils.raise(
+            self.py_mod_globals.errors.ProgrammingError,
+            message,
+            .{},
+            null,
+        );
+    }
+
     pub fn odbcErrToPy(
         self: *const EnvCon,
         has_handle: anytype,
@@ -82,39 +91,26 @@ pub const EnvCon = struct {
         switch (err) {
             inline else => |e| {
                 const err_name = @errorName(e);
-                if (comptime std.mem.eql(u8, err_name, "OutOfMemory")) {
-                    _ = c.PyErr_NoMemory();
-                    return PyErr;
-                }
+                if (comptime std.mem.eql(u8, err_name, "OutOfMemory"))
+                    return utils.pyOutOfMemory();
                 if (comptime std.mem.eql(u8, err_name, "InvalidWtf8")) {
-                    return py.raise(.ValueError, "Encoding error while calling {s}\n", .{name});
+                    return utils.raise(@as(Obj, c.PyExc_UnicodeEncodeError), "Encoding error while calling {s}\n", .{name}, null);
                 }
                 if (comptime std.mem.eql(u8, err_name[0..name.len], name)) {
                     const suffix = err_name[name.len..];
                     if (comptime (std.mem.eql(u8, suffix, "Error") or std.mem.eql(u8, suffix, "SuccessWithInfo"))) {
                         const recs = zodbc.getDiagRecs(
                             has_handle,
-                            std.heap.c_allocator,
+                            self.ally,
                         ) catch {
-                            return py.raise(.Exception, "Failed to get odbc diagnostics for {s}", .{name});
+                            return utils.raise(excs.InternalError, "Failed to get odbc diagnostics for {s}", .{name}, null);
                         };
-                        defer recs.deinit(std.heap.c_allocator);
+                        defer recs.deinit(self.ally);
                         if (recs.items.len == 0) {
-                            return py.raise(.Exception, "Driver indicated {s} for {s} but did not provide diagnostic information", .{ suffix, name });
+                            return utils.raise(excs.InternalError, "Driver indicated {s} for {s} but did not provide diagnostic information", .{ suffix, name }, null);
                         }
                         const rec = recs.items[0];
-                        const message = std.fmt.allocPrintSentinel(
-                            std.heap.c_allocator,
-                            "[{s}]{s} (native: {}, caused by: {s})",
-                            .{ rec.sql_state, rec.message, rec.native_error, err_name },
-                            0,
-                        ) catch |err_inner| switch (err_inner) {
-                            error.OutOfMemory => {
-                                _ = c.PyErr_NoMemory();
-                                return PyErr;
-                            },
-                        };
-                        defer std.heap.c_allocator.free(message);
+                        var exc: Obj = excs.InternalError;
                         inline for (.{
                             .{ "01002", excs.OperationalError },
                             .{ "08001", excs.OperationalError },
@@ -139,35 +135,19 @@ pub const EnvCon = struct {
                             .{ "IM003", excs.InterfaceError },
                         }) |state_exc_pair| {
                             if (std.mem.eql(u8, rec.sql_state[0..state_exc_pair[0].len], state_exc_pair[0])) {
-                                py.py.PyErr_SetString(
-                                    state_exc_pair[1],
-                                    message.ptr,
-                                );
-                                return PyErr;
+                                exc = state_exc_pair[1];
                             }
                         }
-                        return py.raise(.Exception, "{s}: {s}", .{ err_name, message });
-                    } else if (comptime std.mem.eql(u8, suffix, "InvalidHandle")) {
-                        // return py.raise(.Exception, "Tried to call {s} with an invalid handle. Maybe the connection was closed?", .{name});
-                        const message = std.fmt.allocPrintSentinel(
-                            self.ally,
-                            "Tried to call {s} with an invalid handle. Maybe the connection was closed?",
-                            .{name},
-                            0,
-                        ) catch |err_inner| switch (err_inner) {
-                            error.OutOfMemory => {
-                                _ = c.PyErr_NoMemory();
-                                return PyErr;
-                            },
-                        };
-                        defer self.ally.free(message);
-                        py.py.PyErr_SetString(
-                            excs.ProgrammingError,
-                            message.ptr,
+                        return utils.raise(
+                            exc,
+                            "[{s}]{s} (native: {}, caused by: {s})",
+                            .{ rec.sql_state, rec.message, rec.native_error, err_name },
+                            null,
                         );
-                        return PyErr;
+                    } else if (comptime std.mem.eql(u8, suffix, "InvalidHandle")) {
+                        return self.programmingError("Tried to use an invalid handle. Maybe the connection was closed?");
                     }
-                    return py.raise(.Exception, "Encountered {s} while calling {s}\n", .{ suffix, name });
+                    return utils.raise(excs.InternalError, "Encountered {s} while calling {s}\n", .{ suffix, name }, null);
                 }
                 @compileError("Need to implement error handling for " ++ err_name);
             },
@@ -781,7 +761,7 @@ pub fn executemany_arrow(
         messages,
     ) catch |err| switch (err) {
         error.PyErr => return PyErr,
-        error.OutOfMemory => return utils.raise(.Exception, "Ran out of memory", .{}, &thread_state),
+        error.OutOfMemory => return utils.pyOutOfMemory(),
     };
     cur.stmt.free(.reset_params) catch |err|
         return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, .{ .thread_state_ptr = &thread_state });
