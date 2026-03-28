@@ -104,6 +104,14 @@ class Connection:
     def autocommit(self, value: bool) -> None:
         _zodbc.setAutocommit(self._con, value)
 
+    @property
+    def timeout(self) -> int:
+        return _zodbc.getTimeout(self._con)  # type: ignore
+
+    @timeout.setter
+    def timeout(self, value: int) -> None:
+        _zodbc.setTimeout(self._con, value)
+
     def cursor(
         self, datetime2_7_fetch: Datetime2_7_Fetch = Datetime2_7_Fetch.micro
     ) -> "Cursor":

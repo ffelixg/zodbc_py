@@ -442,6 +442,23 @@ pub fn getAutocommit(con: Obj) !bool {
     };
 }
 
+pub fn setTimeout(con: Obj, connection_timeout: u32) !void {
+    const env_con = try ConnectionCapsule.read_capsule(con);
+    try env_con.con.setConnectAttr(.{ .connection_timeout = connection_timeout });
+}
+
+pub fn getTimeout(con: Obj) !u32 {
+    const env_con = try ConnectionCapsule.read_capsule(con);
+    var odbc_buf: [1024]u8 = undefined;
+    odbc_buf = std.mem.zeroes(@TypeOf(odbc_buf));
+    const connection_timeout = try env_con.con.getConnectAttr(
+        env_con.ally,
+        .connection_timeout,
+        odbc_buf[0..],
+    );
+    return connection_timeout.connection_timeout;
+}
+
 pub fn cursor(con: Obj, datetime2_7_fetch: utils.Dt7Fetch) !Obj {
     const env_con = try ConnectionCapsule.read_capsule(con);
     const stmt = try zodbc.Statement.init(env_con.con);
