@@ -427,11 +427,6 @@ pub fn skip(cur_obj: Obj, n_rows: usize) !void {
     }
 }
 
-pub fn exp_put(val: Obj, con: Obj) ![]const u8 {
-    const env_con = try ConnectionCapsule.read_capsule(con);
-    return @tagName(try @import("put_py.zig").Conv.fromValue(val, env_con.py_funcs));
-}
-
 fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, env_con: *const Connection) !Obj {
     const info = env_con.con.getInfoString(
         env_con.ally,
