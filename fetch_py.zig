@@ -3,11 +3,12 @@ const py = @import("py");
 const zodbc = @import("zodbc");
 const c = py.py;
 const Obj = *c.PyObject;
-const PyFuncs = @import("PyFuncs.zig");
 const fmt = @import("fmt.zig");
 const utils = @import("utils.zig");
 const pyCall = utils.pyCall;
 const Dt7Fetch = utils.Dt7Fetch;
+const Connection = @import("Connection.zig");
+const ResultSet = @import("ResultSet.zig");
 
 const CDataType = zodbc.odbc.types.CDataType;
 
@@ -101,10 +102,9 @@ pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
 
 pub fn fetch_py(
     self: *const @This(),
-    res: *zodbc.ResultSet,
+    result_set: *ResultSet,
     allocator: std.mem.Allocator,
     n_rows: ?usize,
-    py_funcs: *const PyFuncs,
     comptime row_type: enum { tuple, dict },
     names: switch (row_type) {
         .dict => [][:0]const u8,
@@ -126,13 +126,13 @@ pub fn fetch_py(
                 const thread_state = c.PyEval_SaveThread();
                 defer c.PyEval_RestoreThread(thread_state);
 
-                if (try res.borrowRow() == null)
+                if (try result_set.result_set.borrowRow() == null)
                     break :sw;
             }
             try rows.append(
                 allocator,
                 switch (row_type) {
-                    .tuple => c.PyTuple_New(@intCast(res.n_cols)) orelse return py.PyErr,
+                    .tuple => c.PyTuple_New(@intCast(result_set.result_set.n_cols)) orelse return py.PyErr,
                     .dict => c.PyDict_New() orelse return py.PyErr,
                 },
             );
@@ -150,8 +150,8 @@ pub fn fetch_py(
             continue :sw .begin_row;
         },
         inline else => |conv| {
-            const py_val = if (res.borrowed_row[i_col]) |bytes|
-                try odbcToPy(bytes, conv, py_funcs, native_uuid)
+            const py_val = if (result_set.result_set.borrowed_row[i_col]) |bytes|
+                try odbcToPy(bytes, conv, result_set.cursor.connection, native_uuid)
             else
                 c.Py_NewRef(c.Py_None());
             switch (row_type) {
@@ -187,10 +187,11 @@ pub fn fetch_py(
 inline fn odbcToPy(
     bytes: []u8,
     comptime conv: Conversions.Tags,
-    py_funcs: *const PyFuncs,
+    connection: *const Connection,
     native_uuid: bool,
 ) !Obj {
     const val = Conversions.asTypeValue(conv, bytes);
+    const constructors = connection.py_mod_globals.class_constructors;
 
     switch (conv) {
         .bit, .binary, .wchar => {},
@@ -213,13 +214,13 @@ inline fn odbcToPy(
             return c.PyBytes_FromStringAndSize(bytes.ptr, @intCast(bytes.len)) orelse return py.PyErr;
         },
         .type_date => {
-            return try pyCall(py_funcs.cls_date, .{ val.year, val.month, val.day });
+            return try pyCall(constructors.date, .{ val.year, val.month, val.day });
         },
         .type_time => {
-            return try pyCall(py_funcs.cls_time, .{ val.hour, val.minute, val.second });
+            return try pyCall(constructors.time, .{ val.hour, val.minute, val.second });
         },
         .ss_time2_micro => {
-            return try pyCall(py_funcs.cls_time, .{ val.hour, val.minute, val.second, @divTrunc(val.fraction, 1000) });
+            return try pyCall(constructors.time, .{ val.hour, val.minute, val.second, @divTrunc(val.fraction, 1000) });
         },
         .ss_time2_string => {
             const time_str = fmt.timeToString(9, @intCast(val.hour), @intCast(val.minute), @intCast(val.second), @intCast(val.fraction));
@@ -229,12 +230,12 @@ inline fn odbcToPy(
             ) orelse py.PyErr;
         },
         .ss_timestampoffset_micro => {
-            const td = try pyCall(py_funcs.cls_timedelta, .{
+            const td = try pyCall(constructors.timedelta, .{
                 0,
                 @as(i32, val.timezone_hour) * 3600 + @as(i32, val.timezone_minute) * 60,
             });
-            const tz = try pyCall(py_funcs.cls_timezone, .{td});
-            return try pyCall(py_funcs.cls_time, .{ val.hour, val.minute, val.second, @divTrunc(val.fraction, 1000), tz });
+            const tz = try pyCall(constructors.timezone, .{td});
+            return try pyCall(constructors.time, .{ val.hour, val.minute, val.second, @divTrunc(val.fraction, 1000), tz });
         },
         .ss_timestampoffset_string => {
             const dt_str = fmt.dateToString(@intCast(val.year), @intCast(val.month), @intCast(val.day));
@@ -246,7 +247,7 @@ inline fn odbcToPy(
             ) orelse py.PyErr;
         },
         .type_timestamp_micro => {
-            return try pyCall(py_funcs.cls_datetime, .{ val.year, val.month, val.day, val.hour, val.minute, val.second, @divTrunc(val.fraction, 1000) });
+            return try pyCall(constructors.datetime, .{ val.year, val.month, val.day, val.hour, val.minute, val.second, @divTrunc(val.fraction, 1000) });
         },
         .type_timestamp_string => {
             const dt_str = fmt.dateToString(@intCast(val.year), @intCast(val.month), @intCast(val.day));
@@ -263,7 +264,7 @@ inline fn odbcToPy(
                     &asbytes,
                     asbytes.len,
                 ) orelse return py.PyErr;
-                return try pyCall(py_funcs.cls_uuid, .{ null, null, pybytes });
+                return try pyCall(constructors.uuid, .{ null, null, pybytes });
             } else {
                 const hex_bytes = fmt.uuidToString(val);
                 return py.zig_to_py(@as([]const u8, &hex_bytes));
@@ -271,7 +272,7 @@ inline fn odbcToPy(
         },
         .numeric => {
             const dec_buf, const dec_start, const dec_end = try fmt.decToString(val);
-            return try pyCall(py_funcs.cls_decimal, .{dec_buf[dec_start..dec_end]});
+            return try pyCall(constructors.decimal, .{dec_buf[dec_start..dec_end]});
         },
         .bit => {
             return try py.zig_to_py(switch (val) {

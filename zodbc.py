@@ -2,6 +2,9 @@ import typing
 import _zodbc  # type: ignore
 from enum import IntEnum
 from collections.abc import Sequence
+import datetime
+from decimal import Decimal
+import uuid
 
 if typing.TYPE_CHECKING:
     import pyarrow  # type: ignore
@@ -98,6 +101,16 @@ class Connection:
                     "ProgrammingError": ProgrammingError,
                     "NotSupportedError": NotSupportedError,
                 },
+                "class_constructors": {
+                    "datetime": datetime.datetime,
+                    "date": datetime.date,
+                    "time": datetime.time,
+                    "timezone": datetime.timezone,
+                    "timedelta": datetime.timedelta,
+                    "decimal": Decimal,
+                    "uuid": uuid.UUID,
+                },
+                "row_factory": Row,
             },
         )
 

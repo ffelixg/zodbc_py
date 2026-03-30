@@ -32,9 +32,6 @@ pub fn connect(
     con.connectWithString(constr) catch |err| return utils.odbcErrToPy(con, "DriverConnect", err, .{});
     errdefer con.disconnect() catch {};
 
-    const py_funcs = try Connection.PyFuncs.init();
-    errdefer py_funcs.deinit();
-
     const dbg, const ally = if (builtin.mode == .Debug) blk: {
         const dbg = std.heap.c_allocator.create(Connection.DebugAllocator) catch unreachable;
         dbg.* = .init;
@@ -45,7 +42,6 @@ pub fn connect(
     return try ConnectionCapsule.create_capsule(Connection{
         .env = env,
         .con = con,
-        .py_funcs = py_funcs,
         .dbg_allocator = dbg,
         .ally = ally,
         .py_mod_globals = py_mod_globals,
@@ -112,10 +108,9 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
 
     var prepared = false;
     var params = put_py.toParams(
-        cur.stmt,
+        cur,
         py_params,
         cur.connection.ally,
-        cur.connection.py_funcs,
         &prepared,
         query,
     ) catch |err| switch (err) {
@@ -194,10 +189,9 @@ pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     }
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
-        &cur.result_set.?.result_set,
+        &cur.result_set.?,
         cur.connection.ally,
         n_rows,
-        &cur.connection.py_funcs,
         .tuple,
         void{},
         native_uuid,
@@ -225,10 +219,9 @@ pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
 
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
-        &cur.result_set.?.result_set,
+        &cur.result_set.?,
         cur.connection.ally,
         n_rows,
-        &cur.connection.py_funcs,
         .dict,
         names,
         native_uuid,

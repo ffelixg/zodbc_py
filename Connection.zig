@@ -1,7 +1,6 @@
 const std = @import("std");
 const c = @import("c");
 const zodbc = @import("zodbc");
-pub const PyFuncs = @import("PyFuncs.zig");
 const builtin = @import("builtin");
 const utils = @import("utils.zig");
 
@@ -14,6 +13,9 @@ pub const DebugAllocator = std.heap.DebugAllocator(.{
     .thread_safe = true,
 });
 
+/// Place to store objects that are managed by the python side but instanciated
+/// or otherwise used by the zig extension
+/// For reference counting, we rely on the global references inside zodbc.py
 pub const PyModGlobals = struct {
     errors: struct {
         Error: Obj,
@@ -26,11 +28,20 @@ pub const PyModGlobals = struct {
         ProgrammingError: Obj,
         NotSupportedError: Obj,
     },
+    class_constructors: struct {
+        datetime: Obj,
+        date: Obj,
+        time: Obj,
+        timezone: Obj,
+        timedelta: Obj,
+        decimal: Obj,
+        uuid: Obj,
+    },
+    row_factory: Obj,
 };
 
 env: zodbc.Environment,
 con: zodbc.Connection,
-py_funcs: PyFuncs,
 closed: bool = false,
 dbg_allocator: if (builtin.mode == .Debug) *DebugAllocator else void,
 ally: std.mem.Allocator,
@@ -42,7 +53,6 @@ pub fn deinit(self: *@This()) callconv(.c) void {
         self.con.endTran(.rollback) catch {};
         self.con.disconnect() catch {};
     }
-    self.py_funcs.deinit();
     // TODO maybe use python warnings?
     self.con.deinit() catch {};
     self.env.deinit() catch {};

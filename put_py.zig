@@ -3,7 +3,6 @@ const py = @import("py");
 const zodbc = @import("zodbc");
 const c = py.py;
 const Obj = *c.PyObject;
-const PyFuncs = @import("PyFuncs.zig");
 const CDataType = zodbc.odbc.types.CDataType;
 const utils = @import("utils.zig");
 const fmt = @import("fmt.zig");
@@ -14,6 +13,8 @@ const ParamList = @import("put_common.zig").ParamList;
 const DAEInfo = @import("put_common.zig").DAEInfo;
 const deinitParams = @import("put_common.zig").deinitParams;
 const bindList = @import("put_common.zig").bindList;
+const Connection = @import("Connection.zig");
+const Cursor = @import("Cursor.zig");
 
 pub const Conv = enum {
     wchar,
@@ -30,7 +31,9 @@ pub const Conv = enum {
     // ss_timestampoffset, // TODO
     arrow_table,
 
-    pub fn fromValue(val: Obj, funcs: PyFuncs) !Conv {
+    pub fn fromValue(val: Obj, connection: *const Connection) !Conv {
+        const constructors = connection.py_mod_globals.class_constructors;
+
         if (c.Py_IsNone(val) == 1) {
             return .wchar;
         } else if (1 == c.PyFloat_Check(val)) {
@@ -47,18 +50,17 @@ pub const Conv = enum {
             return .binary;
         } else if (1 == c.PyUnicode_Check(val)) {
             return .wchar;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_datetime)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.datetime)) {
             return .type_timestamp;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_date)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.date)) {
             return .type_date;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_time)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.time)) {
             return .type_time_string;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_decimal)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.decimal)) {
             return .numeric_string;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_uuid)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.uuid)) {
             return .guid;
         } else if (blk: {
-            // if (1 == c.PyObject_IsInstance(val, funcs.cls_arrow_table)) {
             const val_type = c.PyObject_Type(val) orelse return error.PyErr;
             defer c.Py_DECREF(val_type);
             const type_name = c.PyObject_GetAttrString(val_type, "__name__") orelse return error.PyErr;
@@ -86,10 +88,9 @@ fn createOdbcVal(
 }
 
 pub fn toParams(
-    stmt: zodbc.Statement,
+    cursor: *const Cursor,
     py_params: Obj,
     allocator: std.mem.Allocator,
-    py_funcs: PyFuncs,
     prepared: *bool,
     query: []const u8,
 ) !ParamList {
@@ -146,7 +147,7 @@ pub fn toParams(
 
             continue;
         }
-        const conv = try Conv.fromValue(py_val, py_funcs);
+        const conv = try Conv.fromValue(py_val, cursor.connection);
 
         params.appendAssumeCapacity(switch (conv) {
             .wchar => .{
@@ -391,7 +392,7 @@ pub fn toParams(
                         .schema_name = schema_name,
                         .table_name = table_name,
                         .param_list = try put_arrow.batchToParams(
-                            stmt,
+                            cursor.stmt,
                             query,
                             prepared,
                             i_param,
