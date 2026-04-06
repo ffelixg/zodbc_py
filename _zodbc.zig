@@ -198,24 +198,13 @@ pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     );
 }
 
-pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
+pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool, lowercase: bool) !Obj {
     const cur = try CursorCapsule.read_capsule(cur_obj);
     if (cur.result_set == null) {
         cur.result_set = try .init(cur, cur.connection.ally);
     }
 
-    const names = try cur.result_set.?.columnNames();
-    for (names[0 .. names.len - 1], 0..) |name, i_name| {
-        for (names[i_name + 1 ..], 0..) |name2, i_name2| {
-            if (std.mem.eql(u8, name, name2)) {
-                return py.raise(
-                    .ValueError,
-                    "Column name '{s}' appears twice at positions {} and {}",
-                    .{ name, i_name, i_name2 },
-                );
-            }
-        }
-    }
+    const names = try cur.result_set.?.columnNames(lowercase);
 
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
@@ -447,16 +436,26 @@ pub fn close_cursor(cur_obj: Obj) !void {
         return utils.odbcErrToPy(cur.stmt, "CloseCursor", err, .{});
 }
 
-pub fn column_names(cur_obj: Obj) !?[][:0]const u8 {
+pub fn column_names(cur_obj: Obj, lowercase: bool) !?[]Obj {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    const RST = @typeInfo(@FieldType(Cursor, "result_set")).optional.child;
     if (cur.result_set == null) {
-        cur.result_set = RST.init(cur, cur.connection.ally) catch |err| switch (err) {
+        cur.result_set = @import("ResultSet.zig").init(cur, cur.connection.ally) catch |err| switch (err) {
             error.@"No results" => return null,
             else => return err,
         };
     }
-    return try cur.result_set.?.columnNames();
+    return try cur.result_set.?.columnNames(lowercase);
+}
+
+pub fn description(cur_obj: Obj, lowercase: bool) !Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    if (cur.result_set == null) {
+        cur.result_set = @import("ResultSet.zig").init(cur, cur.connection.ally) catch |err| switch (err) {
+            error.@"No results" => return c.Py_NewRef(c.Py_None()),
+            else => return err,
+        };
+    }
+    return try cur.result_set.?.description(lowercase);
 }
 
 pub fn drivers(ally: std.mem.Allocator) ![][]const u8 {

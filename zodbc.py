@@ -109,6 +109,11 @@ class Connection:
                     "timedelta": datetime.timedelta,
                     "decimal": Decimal,
                     "uuid": uuid.UUID,
+                    "int": int,
+                    "str": str,
+                    "bytes": bytes,
+                    "bool": bool,
+                    "float": float,
                 },
                 "row_factory": Row,
             },
@@ -312,7 +317,10 @@ class Cursor:
         return _zodbc.fetchtuples(self._cursor, n, native_uuid)  # type: ignore
 
     def fetchdicts(self, n: int | None = None) -> list[dict[str, typing.Any]]:
-        return _zodbc.fetchdicts(self._cursor, n, native_uuid)  # type: ignore
+        names = self.column_names
+        if names and len(names) != len(set(names)):
+            raise ProgrammingError("Column names must be unique to fetch dicts")
+        return _zodbc.fetchdicts(self._cursor, n, native_uuid, lowercase)  # type: ignore
 
     def fetchnamed(self, n: int | None = None) -> list[Row]:
         return [
@@ -387,19 +395,14 @@ class Cursor:
 
     @property
     def column_names(self) -> list[str] | None:
-        names = _zodbc.column_names(self._cursor)  # type: ignore
-        if lowercase:
-            return [name.lower() for name in names]
-        else:
-            return names
+        return _zodbc.column_names(self._cursor, lowercase)  # type: ignore
 
     @property
     def description(
         self,
     ) -> list[tuple[str, None, None, None, None, None, None]] | None:
         "Only provides the column names, other fields are None."
-        if names := self.column_names:
-            return [(name, None, None, None, None, None, None) for name in names]
+        return _zodbc.description(self._cursor, lowercase)  # type: ignore
 
     @property
     def noscan(self) -> bool:

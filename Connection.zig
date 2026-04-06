@@ -36,6 +36,11 @@ pub const PyModGlobals = struct {
         timedelta: Obj,
         decimal: Obj,
         uuid: Obj,
+        int: Obj,
+        str: Obj,
+        bytes: Obj,
+        bool: Obj,
+        float: Obj,
     },
     row_factory: Obj,
 };

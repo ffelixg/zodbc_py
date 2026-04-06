@@ -105,10 +105,10 @@ pub fn fetch_py(
     result_set: *ResultSet,
     allocator: std.mem.Allocator,
     n_rows: ?usize,
-    comptime row_type: enum { tuple, dict },
+    comptime row_type: enum { tuple, dict, named },
     names: switch (row_type) {
-        .dict => [][:0]const u8,
-        .tuple => void,
+        .dict => []Obj,
+        .tuple, .named => void,
     },
     native_uuid: bool,
 ) !Obj {
@@ -132,7 +132,7 @@ pub fn fetch_py(
             try rows.append(
                 allocator,
                 switch (row_type) {
-                    .tuple => c.PyTuple_New(@intCast(result_set.result_set.n_cols)) orelse return py.PyErr,
+                    .tuple, .named => c.PyTuple_New(@intCast(result_set.result_set.n_cols)) orelse return py.PyErr,
                     .dict => c.PyDict_New() orelse return py.PyErr,
                 },
             );
@@ -155,7 +155,7 @@ pub fn fetch_py(
             else
                 c.Py_NewRef(c.Py_None());
             switch (row_type) {
-                .tuple => {
+                .tuple, .named => {
                     if (c.PyTuple_SetItem(
                         rows.items[i_row],
                         @intCast(i_col),
@@ -163,9 +163,9 @@ pub fn fetch_py(
                     ) != 0) return py.PyErr;
                 },
                 .dict => {
-                    if (c.PyDict_SetItemString(
+                    if (c.PyDict_SetItem(
                         rows.items[i_row],
-                        names[i_col].ptr,
+                        names[i_col],
                         py_val,
                     ) != 0) return py.PyErr;
                 },
@@ -178,7 +178,8 @@ pub fn fetch_py(
     const py_ret = c.PyList_New(@intCast(rows.items.len)) orelse return py.PyErr;
     errdefer c.Py_DECREF(py_ret);
     for (rows.items, 0..) |row, ix| {
-        if (c.PyList_SetItem(py_ret, @intCast(ix), c.Py_NewRef(row)) == -1)
+        const row_converted = c.Py_NewRef(row);
+        if (c.PyList_SetItem(py_ret, @intCast(ix), row_converted) == -1)
             return py.PyErr;
     }
     return py_ret;
