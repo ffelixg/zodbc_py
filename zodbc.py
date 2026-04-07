@@ -372,7 +372,8 @@ class Cursor:
         self.close()
 
     def nextset(self) -> bool:
-        return _zodbc.nextset(self._cursor)  # type: ignore
+        self.messages.clear()
+        return _zodbc.nextset(self._cursor, self.messages)  # type: ignore
 
     def cancel(self) -> None:
         """

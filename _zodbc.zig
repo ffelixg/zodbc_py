@@ -97,14 +97,37 @@ pub fn cursor(con: Obj, datetime2_7_fetch: utils.Dt7Fetch) !Obj {
     });
 }
 
-pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !void {
-    const cur = try CursorCapsule.read_capsule(cur_obj);
+inline fn ensureResultSetInitialized(cur: *Cursor, no_result_as_pyerr: bool) !void {
+    if (cur.result_set != null) return;
+    if (!cur.driver_indicated_no_next_set) {
+        if (@import("ResultSet.zig").init(
+            cur,
+            cur.connection.ally,
+        )) |result_set| {
+            cur.result_set = result_set;
+            return;
+        } else |err| switch (err) {
+            error.NoResultSet => {},
+            else => return err,
+        }
+    }
+    return if (no_result_as_pyerr)
+        cur.connection.programmingError("No results.  Previous SQL was not a query.")
+    else
+        return error.NoResultSet;
+}
 
+inline fn ensureResultSetClear(cur: *Cursor) !void {
+    cur.driver_indicated_no_next_set = false;
     if (cur.result_set) |*result_set| {
         try result_set.deinit();
-        // try cur.stmt.closeCursor();
         cur.result_set = null;
     }
+}
+
+pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !void {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetClear(cur);
 
     var prepared = false;
     var params = put_py.toParams(
@@ -184,9 +207,7 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
 
 pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.connection.ally);
-    }
+    try ensureResultSetInitialized(cur, true);
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
         &cur.result_set.?,
@@ -200,12 +221,8 @@ pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
 
 pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool, lowercase: bool) !Obj {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.connection.ally);
-    }
-
+    try ensureResultSetInitialized(cur, true);
     const names = try cur.result_set.?.columnNames(lowercase);
-
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
         &cur.result_set.?,
@@ -219,9 +236,7 @@ pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool, lowercase: bo
 
 pub fn skip(cur_obj: Obj, n_rows: usize) !void {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.connection.ally);
-    }
+    try ensureResultSetInitialized(cur, true);
     for (0..n_rows) |_| {
         if (try cur.result_set.?.result_set.borrowRow() == null) {
             return;
@@ -315,16 +330,18 @@ pub fn rollback(con: Obj) !void {
     try connection.con.endTran(.rollback);
 }
 
-pub fn nextset(cur_obj: Obj) !bool {
+pub fn nextset(cur_obj: Obj, messages: Obj) !bool {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set) |*result_set| {
-        try result_set.deinit();
-        cur.result_set = null;
-    }
+    try ensureResultSetClear(cur);
+
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
     cur.stmt.moreResults() catch |err| switch (err) {
-        error.MoreResultsNoData => return false,
+        error.MoreResultsSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
+        error.MoreResultsNoData => {
+            cur.driver_indicated_no_next_set = true;
+            return false;
+        },
         else => return cur.connection.odbcErrToPy(cur.stmt, "MoreResults", err, .{ .thread_state_ptr = &thread_state }),
     };
     cur.rowcount = cur.stmt.rowCount() catch |err|
@@ -370,9 +387,7 @@ pub fn cancel(cur_obj: Obj) !void {
 
 pub fn arrow_batch(cur_obj: Obj, n_rows: usize) !struct { Obj, Obj } {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, arrow.ally);
-    }
+    try ensureResultSetInitialized(cur, true);
 
     const fetch_arrow = try cur.result_set.?.fetchArrowState();
 
@@ -399,10 +414,8 @@ pub fn executemany_arrow(
     const array_batch = try arrow.ArrayCapsule.read_capsule(array_caps);
 
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set) |*result_set| {
-        try result_set.deinit();
-        cur.result_set = null;
-    }
+    try ensureResultSetClear(cur);
+
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
     // Fixes issue with multiple execute calls without fetches but can error.
@@ -428,33 +441,26 @@ pub fn executemany_arrow(
 
 pub fn close_cursor(cur_obj: Obj) !void {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set) |*result_set| {
-        try result_set.deinit();
-        cur.result_set = null;
-    }
+    try ensureResultSetClear(cur);
     cur.stmt.closeCursor() catch |err|
         return utils.odbcErrToPy(cur.stmt, "CloseCursor", err, .{});
 }
 
 pub fn column_names(cur_obj: Obj, lowercase: bool) !?[]Obj {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = @import("ResultSet.zig").init(cur, cur.connection.ally) catch |err| switch (err) {
-            error.@"No results" => return null,
-            else => return err,
-        };
-    }
+    ensureResultSetInitialized(cur, false) catch |err| switch (err) {
+        error.NoResultSet => return null,
+        else => return err,
+    };
     return try cur.result_set.?.columnNames(lowercase);
 }
 
 pub fn description(cur_obj: Obj, lowercase: bool) !Obj {
     const cur = try CursorCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = @import("ResultSet.zig").init(cur, cur.connection.ally) catch |err| switch (err) {
-            error.@"No results" => return c.Py_NewRef(c.Py_None()),
-            else => return err,
-        };
-    }
+    ensureResultSetInitialized(cur, false) catch |err| switch (err) {
+        error.NoResultSet => return c.Py_NewRef(c.Py_None()),
+        else => return err,
+    };
     return try cur.result_set.?.description(lowercase);
 }
 

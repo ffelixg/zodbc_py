@@ -21,6 +21,7 @@ dt7_fetch: utils.Dt7Fetch,
 rowcount: i64 = -1,
 
 result_set: ?ResultSet = null,
+driver_indicated_no_next_set: bool = false,
 
 pub fn deinit(self: *Cursor) callconv(.c) void {
     deinit_err(self) catch {};
