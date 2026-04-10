@@ -64,7 +64,7 @@ const Conversions = enum {
             .ubigint => tag.Type(),
             .binary => u32,
             .numeric => i128,
-            .guid => tag.Type(),
+            .guid => u32,
             .type_date => i32,
             .type_time => i32,
             .type_timestamp__second => i64,
@@ -87,7 +87,7 @@ const Conversions = enum {
 
     fn isVarArrow(tag: Conversions) bool {
         return switch (tag) {
-            .wchar, .binary, .ss_timestampoffset__string, .type_timestamp__string => true,
+            .wchar, .binary, .ss_timestampoffset__string, .type_timestamp__string, .guid => true,
             else => false,
         };
     }
@@ -288,7 +288,7 @@ pub fn init(res: *const zodbc.ResultSet, allocator: std.mem.Allocator, dt7_fetch
                     .sbigint => .{ .sbigint, "l" },
                     .ubigint => .{ .ubigint, "L" },
                     .binary => .{ .binary, "z" },
-                    .guid => .{ .guid, "w:16" },
+                    .guid => .{ .guid, "u" },
                     .numeric => .{ .numeric, "d:{},{}" },
                     .type_date => .{ .type_date, "tdD" },
                     .type_time => .{ .type_time, "tts" },
@@ -411,7 +411,7 @@ pub fn fetch_batch(
     n_rows: usize,
 ) !struct { arrow.ArrowSchema, arrow.ArrowArray } {
     var arrays: std.ArrayListUnmanaged(Array) = try .initCapacity(allocator, res.n_cols);
-    errdefer arrays.deinit(allocator);
+    defer arrays.deinit(allocator);
     errdefer for (arrays.items) |array| array.deinit(arrow.ally);
 
     for (self.cycle[0..res.n_cols]) |conv| {
@@ -425,6 +425,10 @@ pub fn fetch_batch(
     var i_row: usize = 0;
     sw: switch (Conversions.begin_row) {
         .begin_row => {
+            if (i_row >= n_rows) {
+                break :sw;
+            }
+            i_col = 0;
             if (try res.borrowRow() == null)
                 break :sw;
             std.debug.assert(i_col == 0);
@@ -432,10 +436,6 @@ pub fn fetch_batch(
         },
         .end_row => {
             i_row += 1;
-            if (i_row >= n_rows) {
-                break :sw;
-            }
-            i_col = 0;
             continue :sw .begin_row;
         },
         inline else => |conv| {
@@ -484,14 +484,21 @@ pub fn fetch_batch(
 }
 
 inline fn odbcToArrowVar(
-    bytes: []u8,
+    bytes: []const u8,
     values: []u32,
     i_row: usize,
     comptime conv: Conversions,
     arr: *Array,
 ) !void {
     var data = arr.data.?;
-    const min_available = (std.math.divCeil(usize, bytes.len * 2, 2) catch unreachable) * 3;
+    const min_available = switch (conv) {
+        .binary, .wchar => (std.math.divCeil(usize, bytes.len * 2, 2) catch unreachable) * 3,
+        .ss_timestampoffset__string, .type_timestamp__string => {
+            @panic("TODO");
+        },
+        .guid => 36,
+        else => @compileError(@tagName(conv) ++ " is not a variable length type"),
+    };
     if (data.len - values[i_row] < min_available) {
         data = arrow.ally.realloc(
             data,
@@ -500,7 +507,7 @@ inline fn odbcToArrowVar(
         arr.data = data;
     }
 
-    const bytes_T: []conv.Type() = @ptrCast(@alignCast(bytes));
+    const bytes_T: []const conv.Type() = @ptrCast(@alignCast(bytes));
     switch (conv) {
         .binary => {
             @memcpy(data[values[i_row] .. values[i_row] + bytes_T.len], bytes_T);
@@ -512,6 +519,13 @@ inline fn odbcToArrowVar(
         },
         .ss_timestampoffset__string, .type_timestamp__string => {
             @panic("TODO");
+        },
+        .guid => {
+            std.debug.assert(bytes.len == 16);
+            std.debug.assert(bytes_T.len == 1);
+            const src = fmt.uuidToString(bytes_T[0]);
+            @memcpy(data[values[i_row] .. values[i_row] + src.len], &src);
+            values[i_row + 1] = values[i_row] + @as(u32, @intCast(src.len));
         },
         else => @compileError(@tagName(conv) ++ " is not a variable length type"),
     }
@@ -540,7 +554,6 @@ inline fn odbcToArrowScalar(
             0 => @as(i2, -1),
             else => unreachable,
         },
-        .guid => return @bitCast(val),
         .type_date,
         .type_time,
         .type_timestamp__second,
