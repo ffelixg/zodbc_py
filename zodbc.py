@@ -6,15 +6,10 @@ import datetime
 from decimal import Decimal
 import uuid
 
-if typing.TYPE_CHECKING:
-    import pyarrow  # type: ignore
-else:
-    pyarrow = None
-
 try:
     # TODO wth is happening if we don't do this
     # Inconsistency detected by ld.so: ../elf/dl-tls.c: 1199: _dl_add_to_slotinfo: Assertion `idx == 0' failed!
-    import pyarrow as _
+    import pyarrow
 except ImportError:
     pass
 
@@ -50,7 +45,10 @@ class ArrowTVP:
     def __init__(self, T: ArrowTVPType, batch: "pyarrow.RecordBatch") -> None:
         self._type = T
         self._batch = batch
-        self._batch_schema, self._batch_array = batch.__arrow_c_array__()
+        self._batch_schema, self._batch_array = typing.cast(
+            tuple[typing.Any, typing.Any],
+            typing.cast(typing.Any, batch).__arrow_c_array__(),
+        )
 
 
 class Datetime2_7_Fetch(IntEnum):
@@ -59,7 +57,7 @@ class Datetime2_7_Fetch(IntEnum):
     nano = 3
 
 
-class Row(tuple):
+class Row(tuple[typing.Any]):
     cursor_description: list[tuple[str, None, None, None, None, None, None]]
     _name_to_index: dict[str, int]
 
@@ -110,7 +108,7 @@ class Connection:
 
     @property
     def autocommit(self) -> bool:
-        return _zodbc.getAutocommit(self._con)  # type: ignore
+        return typing.cast(bool, _zodbc.getAutocommit(self._con))
 
     @autocommit.setter
     def autocommit(self, value: bool) -> None:
@@ -118,7 +116,7 @@ class Connection:
 
     @property
     def timeout(self) -> int:
-        return _zodbc.getTimeout(self._con)  # type: ignore
+        return typing.cast(int, _zodbc.getTimeout(self._con))
 
     @timeout.setter
     def timeout(self, value: int) -> None:
@@ -140,7 +138,7 @@ class Connection:
         The official parameter names are different from the ones accepted by info_type.
         For example, "SQL_DBMS_NAME" is the official name, but only "dbms_name" is valid here.
         """
-        return _zodbc.getinfo_named(self._con, info_type)  # type: ignore
+        return typing.cast(str | int | bool, _zodbc.getinfo_named(self._con, info_type))
 
     def getinfo(self, info_type: int) -> str | int | bool:
         """
@@ -148,7 +146,7 @@ class Connection:
         Example usage: connection.getinfo(zodbc.SQL_DBMS_NAME)
         See the odbc documentation for SQLGetInfo for details about the individual options.
         """
-        return _zodbc.getinfo(self._con, info_type)  # type: ignore
+        return typing.cast(str | int | bool, _zodbc.getinfo(self._con, info_type))
 
     def commit(self) -> None:
         _zodbc.commit(self._con)
@@ -169,7 +167,7 @@ class Connection:
     def closed(self) -> bool:
         if self._con is None:
             return True
-        return _zodbc.con_closed(self._con)  # type: ignore
+        return typing.cast(bool, _zodbc.con_closed(self._con))
 
     def close(self) -> None:
         try:
@@ -183,13 +181,13 @@ class Connection:
         """
         return self.cursor().execute(query, *params)
 
-    def setdecoding(self, *args, **kwargs) -> None:
+    def setdecoding(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         """
         Does nothing. Correct decoding is handled automatically.
         """
         pass
 
-    def setencoding(self, *args, **kwargs) -> None:
+    def setencoding(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         """
         Does nothing. Correct encoding is handled automatically.
         """
@@ -249,12 +247,20 @@ class Cursor:
         """
         self.messages.clear()
         _zodbc.executemany_arrow(
-            self._cursor, query, *batch.__arrow_c_array__(), self.messages
+            self._cursor,
+            query,
+            *typing.cast(
+                tuple[typing.Any, typing.Any],
+                typing.cast(typing.Any, batch).__arrow_c_array__(),
+            ),
+            self.messages,
         )
         return self
 
-    def executemany(self, query: str, params: typing.Iterable[typing.Sequence]) -> None:
-        def params_gen():
+    def executemany(
+        self, query: str, params: typing.Iterable[typing.Sequence[typing.Any]]
+    ) -> None:
+        def params_gen() -> typing.Generator[typing.Sequence[typing.Any], None, None]:
             for param in params:
                 if not _is_valid_row_type(param):
                     raise ProgrammingError("Invalid parameter type")
@@ -266,7 +272,7 @@ class Cursor:
             import pyarrow
 
             try:
-                columns = list(zip(*params_iter, strict=True))
+                columns = list(list(i) for i in zip(*params_iter, strict=True))
             except ValueError as e:
                 raise ProgrammingError(*e.args) from None
             try:
@@ -303,13 +309,18 @@ class Cursor:
         return pyarrow.Table.from_batches(batches, schema=batches[0].schema)
 
     def fetchtuples(self, n: int | None = None) -> list[tuple[typing.Any]]:
-        return _zodbc.fetchtuples(self._cursor, n, native_uuid)  # type: ignore
+        return typing.cast(
+            list[tuple[typing.Any]], _zodbc.fetchtuples(self._cursor, n, native_uuid)
+        )
 
     def fetchdicts(self, n: int | None = None) -> list[dict[str, typing.Any]]:
         names = self.column_names
         if names and len(names) != len(set(names)):
             raise ProgrammingError("Column names must be unique to fetch dicts")
-        return _zodbc.fetchdicts(self._cursor, n, native_uuid, lowercase)  # type: ignore
+        return typing.cast(
+            list[dict[str, typing.Any]],
+            _zodbc.fetchdicts(self._cursor, n, native_uuid, lowercase),
+        )
 
     def fetchnamed(self, n: int | None = None) -> list[Row]:
         cursor_description = self.description or ()
@@ -369,7 +380,7 @@ class Cursor:
 
     def nextset(self) -> bool:
         self.messages.clear()
-        return _zodbc.nextset(self._cursor, self.messages)  # type: ignore
+        return typing.cast(bool, _zodbc.nextset(self._cursor, self.messages))
 
     def cancel(self) -> None:
         """
@@ -388,46 +399,51 @@ class Cursor:
         """
         Return the number of rows affected by the last operation.
         """
-        return _zodbc.rowcount(self._cursor)  # type: ignore
+        return typing.cast(int, _zodbc.rowcount(self._cursor))
 
     @property
     def column_names(self) -> list[str] | None:
-        return _zodbc.column_names(self._cursor, lowercase)  # type: ignore
+        return typing.cast(
+            list[str] | None, _zodbc.column_names(self._cursor, lowercase)
+        )
 
     @property
     def description(
         self,
     ) -> list[tuple[str, None, None, None, None, None, None]] | None:
         "Only provides the column names, other fields are None."
-        return _zodbc.description(self._cursor, lowercase)  # type: ignore
+        return typing.cast(
+            list[tuple[str, None, None, None, None, None, None]] | None,
+            _zodbc.description(self._cursor, lowercase),
+        )
 
     @property
     def noscan(self) -> bool:
-        return _zodbc.getNoScan(self._cursor)  # type: ignore
+        return typing.cast(bool, _zodbc.getNoScan(self._cursor))
 
     @noscan.setter
     def noscan(self, value: bool) -> None:
-        _zodbc.setNoScan(self._cursor, value)  # type: ignore
+        _zodbc.setNoScan(self._cursor, value)
 
     def commit(self) -> None:
         self.connection.commit()
 
     def skip(self, n_rows: int) -> None:
-        _zodbc.skip(self._cursor, n_rows)  # type: ignore
+        _zodbc.skip(self._cursor, n_rows)
 
 
 def drivers() -> list[str]:
     """
     Return a list of available ODBC drivers.
     """
-    return _zodbc.drivers()  # type: ignore
+    return typing.cast(list[str], _zodbc.drivers())
 
 
 def dataSources() -> dict[str, str]:
     """
     Return a list of available ODBC data sources as (name, description) tuples.
     """
-    sources = _zodbc.dataSources()  # type: ignore
+    sources = _zodbc.dataSources()
     return dict(zip(sources.keys, sources.vals))
 
 
