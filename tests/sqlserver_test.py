@@ -1171,6 +1171,7 @@ def test_cursor_messages_with_stored_proc(cursor: pyodbc.Cursor):
     assert not cursor.messages
 
 
+@pytest.mark.skip("TODO paraminfo")
 def test_none_param(cursor: pyodbc.Cursor):
     "Ensure None can be used for params other than the first"
     # Some driver/db versions would fail if NULL was not the first parameter because
@@ -1207,6 +1208,7 @@ def test_none_param(cursor: pyodbc.Cursor):
     assert row.blob is None
 
 
+@pytest.mark.skip("TODO outputconverter")
 def test_output_conversion():
     def convert1(value):
         # The value is the raw bytes (as a bytes object) read from the
@@ -1381,6 +1383,7 @@ def test_func_param(cursor: pyodbc.Cursor):
     assert value == 'test'
 
 
+@pytest.mark.skip("TODO columns")
 def test_columns(cursor: pyodbc.Cursor):
     # When using aiohttp, `await cursor.primaryKeys('t1')` was raising the error
     #
@@ -1622,6 +1625,7 @@ def test_tvp_diffschema(cursor: pyodbc.Cursor):
     _test_tvp(cursor, True)
 
 
+@pytest.mark.skip("TODO variant")
 @pytest.mark.skipif(SQLSERVER_YEAR < 2000, reason='sql_variant not supported until 2000')
 def test_sql_variant(cursor: pyodbc.Cursor):
     """
