@@ -215,6 +215,27 @@ pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
         n_rows,
         .tuple,
         void{},
+        void{},
+        native_uuid,
+    );
+}
+
+pub fn fetchnamed(
+    cur_obj: Obj,
+    n_rows: ?usize,
+    native_uuid: bool,
+    row_args: @import("fetch_py.zig").RowArgs,
+) !Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetInitialized(cur, true);
+    return fetch_py(
+        &try cur.result_set.?.fetchPyState(),
+        &cur.result_set.?,
+        cur.connection.ally,
+        n_rows,
+        .named,
+        void{},
+        row_args,
         native_uuid,
     );
 }
@@ -230,6 +251,7 @@ pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool, lowercase: bo
         n_rows,
         .dict,
         names,
+        void{},
         native_uuid,
     );
 }

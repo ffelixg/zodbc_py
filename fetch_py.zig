@@ -100,6 +100,13 @@ pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
     allocator.free(self.cycle);
 }
 
+pub const RowArgs = struct {
+    name_cursor_description: Obj,
+    name__name_to_index: Obj,
+    cursor_description: Obj,
+    _name_to_index: Obj,
+};
+
 pub fn fetch_py(
     self: *const @This(),
     result_set: *ResultSet,
@@ -109,6 +116,10 @@ pub fn fetch_py(
     names: switch (row_type) {
         .dict => []Obj,
         .tuple, .named => void,
+    },
+    row_args: switch (row_type) {
+        .dict, .tuple => void,
+        .named => RowArgs,
     },
     native_uuid: bool,
 ) !Obj {
@@ -178,7 +189,29 @@ pub fn fetch_py(
     const py_ret = c.PyList_New(@intCast(rows.items.len)) orelse return py.PyErr;
     errdefer c.Py_DECREF(py_ret);
     for (rows.items, 0..) |row, ix| {
-        const row_converted = c.Py_NewRef(row);
+        const row_converted = switch (row_type) {
+            .tuple, .dict => c.Py_NewRef(row),
+            .named => blk: {
+                const args = try py.zig_to_py(.{@as(Obj, c.Py_NewRef(row))});
+                defer c.Py_DECREF(args);
+                const row_converted = c.PyObject_CallObject(
+                    result_set.cursor.connection.py_mod_globals.row_factory,
+                    args,
+                ) orelse return error.PyErr;
+                if (c.PyObject_SetAttr(
+                    row_converted,
+                    row_args.name_cursor_description,
+                    row_args.cursor_description,
+                ) != 0) return error.PyErr;
+                if (c.PyObject_SetAttr(
+                    row_converted,
+                    row_args.name__name_to_index,
+                    row_args._name_to_index,
+                ) != 0) return error.PyErr;
+                break :blk row_converted;
+            },
+        };
+
         if (c.PyList_SetItem(py_ret, @intCast(ix), row_converted) == -1)
             return py.PyErr;
     }

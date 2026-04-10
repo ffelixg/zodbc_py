@@ -63,17 +63,6 @@ class Row(tuple):
     cursor_description: list[tuple[str, None, None, None, None, None, None]]
     _name_to_index: dict[str, int]
 
-    def __new__(
-        cls,
-        values: tuple[typing.Any, ...],
-        cursor_description: list[tuple[str, None, None, None, None, None, None]],
-        _name_to_index: dict[str, int],
-    ) -> "Row":
-        self = super().__new__(cls, values)
-        self.cursor_description = cursor_description
-        self._name_to_index = _name_to_index
-        return self
-
     def __getattribute__(self, name: str) -> typing.Any:
         _name_to_index = object.__getattribute__(self, "_name_to_index")
         try:
@@ -323,17 +312,24 @@ class Cursor:
         return _zodbc.fetchdicts(self._cursor, n, native_uuid, lowercase)  # type: ignore
 
     def fetchnamed(self, n: int | None = None) -> list[Row]:
-        return [
-            Row(
-                row,
-                self.description or [],
-                {
-                    column[0]: index
-                    for index, column in enumerate(self.description or [])
-                },
-            )
-            for row in self.fetchtuples(n)
-        ]
+        cursor_description = self.description or ()
+        _name_to_index = {
+            column[0]: index for index, column in enumerate(cursor_description)
+        }
+        return typing.cast(
+            list[Row],
+            _zodbc.fetchnamed(
+                self._cursor,
+                n,
+                native_uuid,
+                (
+                    "cursor_description",
+                    "_name_to_index",
+                    cursor_description,
+                    _name_to_index,
+                ),
+            ),
+        )
 
     def fetchmany(self, n: int | None = None) -> list[Row]:
         return self.fetchnamed(n)
