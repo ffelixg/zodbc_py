@@ -50,7 +50,7 @@ const Conversions = enum {
 
     fn ArrowType(tag: Conversions) type {
         return switch (tag) {
-            .wchar => u64,
+            .wchar => u32,
             .sshort => tag.Type(),
             .ushort => tag.Type(),
             .slong => tag.Type(),
@@ -62,7 +62,7 @@ const Conversions = enum {
             .utinyint => tag.Type(),
             .sbigint => tag.Type(),
             .ubigint => tag.Type(),
-            .binary => u64,
+            .binary => u32,
             .numeric => i128,
             .guid => u32,
             .type_date => i32,
@@ -183,7 +183,7 @@ const Array = struct {
             inline else => |comp_tag| {
                 const T = comp_tag.ArrowType();
                 if (comptime comp_tag.isVarArrow()) {
-                    comptime std.debug.assert(T == u64 or T == u32);
+                    comptime std.debug.assert(T == u32);
                     const value = try allocator.alignedAlloc(T, .of(usize), n_rows + 1);
                     errdefer allocator.free(value);
                     value[0] = 0;
@@ -275,7 +275,7 @@ pub fn init(res: *const zodbc.ResultSet, allocator: std.mem.Allocator, dt7_fetch
         cycle[i_col] = switch (col.c_type) {
             inline else => |c_type| blk_outer: {
                 const tag: Conversions, const fmt_raw = switch (c_type) {
-                    .wchar => .{ .wchar, "U" },
+                    .wchar => .{ .wchar, "u" },
                     .sshort => .{ .sshort, "s" },
                     .ushort => .{ .ushort, "S" },
                     .slong => .{ .slong, "i" },
@@ -287,7 +287,7 @@ pub fn init(res: *const zodbc.ResultSet, allocator: std.mem.Allocator, dt7_fetch
                     .utinyint => .{ .utinyint, "C" },
                     .sbigint => .{ .sbigint, "l" },
                     .ubigint => .{ .ubigint, "L" },
-                    .binary => .{ .binary, "Z" },
+                    .binary => .{ .binary, "z" },
                     .guid => .{ .guid, "u" },
                     .numeric => .{ .numeric, "d:{},{}" },
                     .type_date => .{ .type_date, "tdD" },
@@ -446,10 +446,10 @@ pub fn fetch_batch(
                 valid.set(i_row);
                 if (comptime conv.isVarArrow()) {
                     try odbcToArrowVar(
-                        conv,
-                        i_row,
                         bytes,
                         values,
+                        i_row,
+                        conv,
                         arr,
                     );
                 } else if (comptime conv == .bit) {
@@ -484,10 +484,10 @@ pub fn fetch_batch(
 }
 
 inline fn odbcToArrowVar(
-    comptime conv: Conversions,
-    i_row: usize,
     bytes: []const u8,
-    values: []conv.ArrowType(),
+    values: []u32,
+    i_row: usize,
+    comptime conv: Conversions,
     arr: *Array,
 ) !void {
     var data = arr.data.?;
@@ -511,11 +511,11 @@ inline fn odbcToArrowVar(
     switch (conv) {
         .binary => {
             @memcpy(data[values[i_row] .. values[i_row] + bytes_T.len], bytes_T);
-            values[i_row + 1] = values[i_row] + @as(conv.ArrowType(), @intCast(bytes_T.len));
+            values[i_row + 1] = values[i_row] + @as(u32, @intCast(bytes_T.len));
         },
         .wchar => {
             const len = std.unicode.wtf16LeToWtf8(data[values[i_row]..], bytes_T);
-            values[i_row + 1] = values[i_row] + @as(conv.ArrowType(), @intCast(len));
+            values[i_row + 1] = values[i_row] + @as(u32, @intCast(len));
         },
         .ss_timestampoffset__string, .type_timestamp__string => {
             @panic("TODO");
@@ -525,7 +525,7 @@ inline fn odbcToArrowVar(
             std.debug.assert(bytes_T.len == 1);
             const src = fmt.uuidToString(bytes_T[0]);
             @memcpy(data[values[i_row] .. values[i_row] + src.len], &src);
-            values[i_row + 1] = values[i_row] + @as(conv.ArrowType(), @intCast(src.len));
+            values[i_row + 1] = values[i_row] + @as(u32, @intCast(src.len));
         },
         else => @compileError(@tagName(conv) ++ " is not a variable length type"),
     }
