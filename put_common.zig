@@ -162,13 +162,13 @@ pub fn bindList(
 }
 
 pub fn checkTooManyParams(
-    stmt: zodbc.Statement,
+    cur: *const @import("Cursor.zig"),
     n_params: usize,
     thread_state: ?*?*c.PyThreadState,
 ) error{PyErr}!void {
     // Feels weird to do this after executing, but without preparing, this is how it has to be.
-    const n_params_sql = stmt.numParams() catch |err|
-        return utils.odbcErrToPy(stmt, "NumParams", err, .{ .thread_state_ptr = thread_state });
+    const n_params_sql = cur.stmt.numParams() catch |err|
+        return cur.odbcErrToPy("NumParams", err, thread_state);
     if (n_params != n_params_sql) {
         return utils.raise(
             .ValueError,

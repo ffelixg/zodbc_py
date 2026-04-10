@@ -26,12 +26,6 @@ pub fn connect(
     errdefer env.deinit() catch {};
     const con = try zodbc.Connection.init(env);
     errdefer con.deinit() catch {};
-    // on by default
-    if (!autocommit)
-        try con.setConnectAttr(.{ .autocommit = .off });
-    con.connectWithString(constr) catch |err| return utils.odbcErrToPy(con, "DriverConnect", err, .{});
-    errdefer con.disconnect() catch {};
-
     const dbg, const ally = if (builtin.mode == .Debug) blk: {
         const dbg = std.heap.c_allocator.create(Connection.DebugAllocator) catch unreachable;
         dbg.* = .init;
@@ -39,13 +33,21 @@ pub fn connect(
         break :blk .{ dbg, dbg.allocator() };
     } else .{ void{}, std.heap.c_allocator };
 
-    return try ConnectionCapsule.create_capsule(Connection{
+    var connection: Connection = .{
         .env = env,
         .con = con,
         .dbg_allocator = dbg,
         .ally = ally,
         .py_mod_globals = py_mod_globals,
-    });
+    };
+
+    // on by default
+    if (!autocommit)
+        try connection.con.setConnectAttr(.{ .autocommit = .off });
+    connection.con.connectWithString(constr) catch |err| return connection.odbcErrToPy("DriverConnect", err, null);
+    errdefer connection.con.disconnect() catch {};
+
+    return try ConnectionCapsule.create_capsule(connection);
 }
 
 pub fn setAutocommit(con: Obj, autocommit: bool) !void {
@@ -187,7 +189,7 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
 
     if (need_data) {
         try put_arrow.feedParams(
-            cur.stmt,
+            cur,
             false,
             void{},
             params,
@@ -196,13 +198,13 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
         );
     }
 
-    try put_common.checkTooManyParams(cur.stmt, params.items.len, &thread_state);
+    try put_common.checkTooManyParams(cur, params.items.len, &thread_state);
 
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "RowCount", err, .{ .thread_state_ptr = &thread_state });
+        return cur.odbcErrToPy("RowCount", err, &thread_state);
 
     if (params.items.len > 0) cur.stmt.free(.reset_params) catch |err|
-        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, .{ .thread_state_ptr = &thread_state });
+        return cur.odbcErrToPy("FreeStmt", err, &thread_state);
 }
 
 pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
@@ -270,7 +272,7 @@ fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, connection: *const Con
     const info = connection.con.getInfoString(
         connection.ally,
         tag,
-    ) catch |err| return utils.odbcErrToPy(connection.con, "GetInfo", err, .{});
+    ) catch |err| return connection.odbcErrToPy("GetInfo", err, null);
     defer connection.ally.free(info);
     // ld.so assertion trips in debug mode without inlining, maybe zig bug? TODO try again in 0.16
     return @call(.always_inline, py.zig_to_py, .{info});
@@ -281,7 +283,7 @@ fn info_to_py_other(tag: zodbc.odbc.info.InfoType, connection: *const Connection
         inline else => |tag_comp| {
             const info = connection.con.getInfoComptime(
                 tag_comp,
-            ) catch |err| return utils.odbcErrToPy(connection.con, "GetInfo", err, .{});
+            ) catch |err| return connection.odbcErrToPy("GetInfo", err, null);
             if (@typeInfo(@TypeOf(info)) == .@"enum") {
                 if (enum_as_int) {
                     return py.zig_to_py(@intFromEnum(info));
@@ -378,8 +380,8 @@ pub fn con_close(con: Obj) !void {
     connection.closed = true;
     const err1 = connection.con.endTran(.rollback);
     const err2 = connection.con.disconnect();
-    err1 catch |err| return utils.odbcErrToPy(connection.con, "EndTran", err, .{});
-    err2 catch |err| return utils.odbcErrToPy(connection.con, "Disconnect", err, .{});
+    err1 catch |err| return connection.odbcErrToPy("EndTran", err, null);
+    err2 catch |err| return connection.odbcErrToPy("Disconnect", err, null);
 }
 
 pub fn con_closed(con: Obj) !bool {
@@ -403,7 +405,7 @@ pub fn cancel(cur_obj: Obj) !void {
     const cur = try CursorCapsule.read_capsule(cur_obj);
     cur.stmt.cancel() catch |err| switch (err) {
         error.CancelSuccessWithInfo => {}, // happens sometimes with sql server and no info is provided
-        else => return utils.odbcErrToPy(cur.stmt, "Cancel", err, .{ .thread_state_ptr = &thread_state }),
+        else => return cur.odbcErrToPy("Cancel", err, &thread_state),
     };
 }
 
@@ -458,14 +460,14 @@ pub fn executemany_arrow(
         error.OutOfMemory => return utils.pyOutOfMemory(),
     };
     cur.stmt.free(.reset_params) catch |err|
-        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, .{ .thread_state_ptr = &thread_state });
+        return cur.odbcErrToPy("FreeStmt", err, &thread_state);
 }
 
 pub fn close_cursor(cur_obj: Obj) !void {
     const cur = try CursorCapsule.read_capsule(cur_obj);
     try ensureResultSetClear(cur);
     cur.stmt.closeCursor() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "CloseCursor", err, .{});
+        return cur.odbcErrToPy("CloseCursor", err, null);
 }
 
 pub fn column_names(cur_obj: Obj, lowercase: bool) !?[]Obj {

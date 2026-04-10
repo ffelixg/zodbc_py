@@ -32,23 +32,23 @@ pub fn init(cursor: *const Cursor, allocator: std.mem.Allocator) !@This() {
         error.ColAttributeError,
         error.ColAttributeSuccessWithInfo,
         error.ColAttributeInvalidHandle,
-        => |err_i| return utils.odbcErrToPy(cursor.stmt, "ColAttribute", err_i, .{ .thread_state_ptr = &thread_state }),
+        => |err_i| return cursor.odbcErrToPy("ColAttribute", err_i, &thread_state),
 
         error.BindColError,
         error.BindColSuccessWithInfo,
         error.BindColInvalidHandle,
-        => |err_i| return utils.odbcErrToPy(cursor.stmt, "BindCol", err_i, .{ .thread_state_ptr = &thread_state }),
+        => |err_i| return cursor.odbcErrToPy("BindCol", err_i, &thread_state),
 
         error.SetStmtAttrError,
         error.SetStmtAttrSuccessWithInfo,
         error.SetStmtAttrInvalidHandle,
-        => |err_i| return utils.odbcErrToPy(cursor.stmt, "SetStmtAttr", err_i, .{ .thread_state_ptr = &thread_state }),
+        => |err_i| return cursor.odbcErrToPy("SetStmtAttr", err_i, &thread_state),
 
         error.SetDescFieldError,
         error.SetDescFieldSuccessWithInfo,
         error.SetDescFieldInvalidHandle,
         error.OutOfMemory,
-        => |err_i| return utils.odbcErrToPy(desc, "SetDescField", err_i, .{ .thread_state_ptr = &thread_state }),
+        => |err_i| return cursor.connection.odbcErrToPyGeneral(desc, "SetDescField", err_i, &thread_state),
 
         error.NoResultSet => return error.NoResultSet,
         inline else => |err_i| {

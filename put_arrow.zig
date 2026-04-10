@@ -396,10 +396,10 @@ pub fn executeMany(
     const n_params: usize = @intCast(batch_array.n_children);
     std.debug.assert(batch_schema.n_children == n_params);
 
-    const apd = zodbc.Descriptor.AppParamDesc.fromStatement(stmt) catch |err| return utils.odbcErrToPy(stmt, "GetStmtAttr", err, .{ .thread_state_ptr = thread_state });
-    const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(stmt) catch |err| return utils.odbcErrToPy(stmt, "GetStmtAttr", err, .{ .thread_state_ptr = thread_state });
+    const apd = zodbc.Descriptor.AppParamDesc.fromStatement(stmt) catch |err| return cur.odbcErrToPy("GetStmtAttr", err, thread_state);
+    const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(stmt) catch |err| return cur.odbcErrToPy("GetStmtAttr", err, thread_state);
 
-    apd.setField(0, .count, @intCast(n_params)) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
+    apd.setField(0, .count, @intCast(n_params)) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
 
     var param_list = try batchToParams(
         stmt,
@@ -421,7 +421,7 @@ pub fn executeMany(
         thread_state,
     );
 
-    apd.setField(0, .array_size, @intCast(batch_array.length)) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
+    apd.setField(0, .array_size, @intCast(batch_array.length)) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
 
     var need_data: bool = false;
     if (prepared) {
@@ -429,20 +429,20 @@ pub fn executeMany(
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
             error.ExecuteSuccessWithInfo => try cur.collectMessages(messages, thread_state),
-            else => return utils.odbcErrToPy(stmt, "Execute", err, .{ .thread_state_ptr = thread_state }),
+            else => return cur.odbcErrToPy("Execute", err, thread_state),
         };
     } else {
         stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
             error.ExecDirectSuccessWithInfo => try cur.collectMessages(messages, thread_state),
-            else => return utils.odbcErrToPy(stmt, "ExecDirect", err, .{ .thread_state_ptr = thread_state }),
+            else => return cur.odbcErrToPy("ExecDirect", err, thread_state),
         };
     }
 
     if (need_data) {
         try feedParams(
-            stmt,
+            cur,
             true,
             batch_array,
             param_list,
@@ -451,21 +451,22 @@ pub fn executeMany(
         );
     }
 
-    try put_common.checkTooManyParams(stmt, n_params, thread_state);
+    try put_common.checkTooManyParams(cur, n_params, thread_state);
 }
 
 pub fn feedParams(
-    stmt: zodbc.Statement,
+    cur: *const @import("Cursor.zig"),
     comptime is_executemany: bool,
     batch_array_executemany: if (is_executemany) *const arrow.ArrowArray else void,
     param_list: ParamList,
     ally: std.mem.Allocator,
     thread_state: *?*c.PyThreadState,
 ) !void {
+    const stmt = cur.stmt;
     var u16_buf = try ally.alloc(u16, 4000);
     defer ally.free(u16_buf);
     while (stmt.paramData(DAEInfo) catch |err| {
-        return utils.odbcErrToPy(stmt, "ParamData", err, .{ .thread_state_ptr = thread_state });
+        return cur.odbcErrToPy("ParamData", err, thread_state);
     }) |dae_info| {
         defer dae_info.i_row += 1;
         const param, const batch_array = if (is_executemany) .{
@@ -507,11 +508,11 @@ pub fn feedParams(
                                 thread_state,
                             );
                         stmt.putData(@ptrCast(u16_buf[0..len])) catch |err|
-                            return utils.odbcErrToPy(stmt, "PutData", err, .{ .thread_state_ptr = thread_state });
+                            return cur.odbcErrToPy("PutData", err, thread_state);
                     },
                     .dae_z, .dae_Z => {
                         stmt.putData(data) catch |err|
-                            return utils.odbcErrToPy(stmt, "PutData", err, .{ .thread_state_ptr = thread_state });
+                            return cur.odbcErrToPy("PutData", err, thread_state);
                     },
                     else => comptime unreachable,
                 }
