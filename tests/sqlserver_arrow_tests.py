@@ -91,7 +91,7 @@ def get_arrow_test_data(include_lobs: bool, batch_length: int):
         (pa.large_binary(), "binary(9)", [b"asdfghjkl", None, b"lkjhgfdsa"]),
         (pa.large_string(), "varchar(100)", ["asdfghjkl", None, "lkjhgfdsa"]),
         (pa.large_string(), "nvarchar(100)", ["asdfghjkl", None, "lkjhgfdsa"]),
-        (pa.string(), "uniqueidentifier", ["58185E0D-3A91-44D8-BC46-7107217E0A6D", None]),
+        (pa.large_string(), "uniqueidentifier", ["58185E0D-3A91-44D8-BC46-7107217E0A6D", None]),
         (
             pa.date32(),
             "date",
@@ -107,7 +107,7 @@ def get_arrow_test_data(include_lobs: bool, batch_length: int):
             ],
         ),
         (
-            pa.time32("s"),
+            pa.time64("ns"),
             "time(0)",
             [time(12, 0, 5, 0), None, time(23, 59, 59, 0), time(0, 0, 0, 0)],
         ),
@@ -122,12 +122,12 @@ def get_arrow_test_data(include_lobs: bool, batch_length: int):
             [time(12, 0, 5, 123456), None, time(23, 59, 59, 123456), time(0, 0, 0, 0)],
         ),
         (
-            pa.timestamp("s"),
+            pa.timestamp("us"),
             "datetime2(0)",
             [datetime(2025, 1, 1, 12, 0, 5, 0), None, datetime(2345, 12, 31, 23, 59, 59, 0)],
         ),
         (
-            pa.timestamp("ms"),
+            pa.timestamp("us"),
             "datetime2(3)",
             [datetime(2025, 1, 1, 12, 0, 5, 123_000), None, datetime(2345, 12, 31, 23, 59, 59, 0)],
         ),
@@ -142,7 +142,7 @@ def get_arrow_test_data(include_lobs: bool, batch_length: int):
             [datetime(2025, 1, 1, 12, 0, 5, 123_456), None, datetime(2145, 12, 31, 23, 59, 59, 0)],
         ),
         (
-            pa.timestamp("ms"),
+            pa.timestamp("us"),
             "datetime2(2)",
             [datetime(2025, 1, 1, 12, 0, 5, 0), None, datetime(2145, 12, 31, 23, 59, 59, 0)],
         ),
@@ -210,18 +210,6 @@ def _test_arrow_test_data(cursor: mssql_python.Cursor, arrow_test_data, fetch_le
 
     # Validate that Parquet serialization/deserialization does not detect any issues
     tbl = pa.Table.from_batches([ret])
-    # for some reason parquet converts seconds to milliseconds in time32
-    for i_col, col in enumerate(tbl.columns):
-        for tp_old, tp_new in (
-            (pa.time32("s"), pa.time32("ms")),
-            (pa.timestamp("s"), pa.timestamp("ms")),
-        ):
-            if col.type == tp_old:
-                tbl = tbl.set_column(
-                    i_col,
-                    tbl.schema.field(i_col).name,
-                    col.cast(tp_new),
-                )
     buffer = io.BytesIO()
     pq.write_table(tbl, buffer)
     buffer.seek(0)
@@ -248,7 +236,6 @@ def test_arrow_single_column(cursor: mssql_python.Cursor):
         _test_arrow_test_data(cursor, [col_data])
 
 
-@pytest.mark.skip("TODO")
 def test_arrow_empty_fetch(cursor: mssql_python.Cursor):
     "Test each datatype as a single column fetch of length 0."
     arrow_test_data = get_arrow_test_data(include_lobs=True, batch_length=123)
@@ -256,7 +243,6 @@ def test_arrow_empty_fetch(cursor: mssql_python.Cursor):
         _test_arrow_test_data(cursor, [col_data], fetch_length=0)
 
 
-@pytest.mark.skip("TODO")
 def test_arrow_table_batchsize_negative(cursor: mssql_python.Cursor):
     tbl = cursor.execute("select 1 a").arrow(batch_size=-42)
     assert type(tbl) is pa.Table
@@ -284,7 +270,7 @@ def test_arrow_empty_result_set(cursor: mssql_python.Cursor):
 def test_arrow_no_result_set(cursor: mssql_python.Cursor):
     "Test fetching when there is no result set."
     cursor.execute("declare @a int")
-    with pytest.raises(Exception, match=".*No.*result.*"):
+    with pytest.raises(Exception, match=".*No active result set.*"):
         cursor.arrow_batch(10)
 
 
@@ -327,7 +313,6 @@ def test_arrow_table(cursor: mssql_python.Cursor):
     assert [len(b) for b in tbl.to_batches()] == [5, 5, 1]
 
 
-@pytest.mark.skip("TODO")
 def test_arrow_reader(cursor: mssql_python.Cursor):
     reader = cursor.execute("select top 11 1 a from sys.objects").arrow_reader(batch_size=4)
     assert type(reader) is pa.RecordBatchReader
@@ -346,7 +331,6 @@ def test_arrow_long_string(cursor: mssql_python.Cursor):
     assert batch.column(0).to_pylist() == [long_string]
 
 
-@pytest.mark.skip("TODO")
 def test_rownumber_arrow_batch_interleaved_fetchmany(cursor: mssql_python.Cursor):
     """Verify that arrow_batch and fetchmany can be interleaved
     on the same result set with correct rownumber tracking and values."""
@@ -379,7 +363,6 @@ def test_rownumber_arrow_batch_interleaved_fetchmany(cursor: mssql_python.Cursor
     assert cursor.rownumber == 19
 
 
-@pytest.mark.skip("TODO")
 def test_rownumber_interleaved_fetchmany_arrow_fetchone_arrow_fetchall(
     cursor: mssql_python.Cursor,
 ):
@@ -417,7 +400,6 @@ def test_rownumber_interleaved_fetchmany_arrow_fetchone_arrow_fetchall(
     assert cursor.rownumber == 19
 
 
-@pytest.mark.skip("TODO")
 def test_rownumber_interleaved_fetchone_arrow_batch(cursor: mssql_python.Cursor):
     """Verify fetchone followed by arrow_batch returns the remaining rows
     with correct rownumber tracking and values."""
@@ -436,7 +418,6 @@ def test_rownumber_interleaved_fetchone_arrow_batch(cursor: mssql_python.Cursor)
     assert cursor.rownumber == 19
 
 
-@pytest.mark.skip("TODO")
 def test_arrow_sql_ss_udt_hierarchyid_fetch_bindcol(cursor: mssql_python.Cursor):
     select_sql = """
         SELECT node
@@ -460,7 +441,6 @@ def test_arrow_sql_ss_udt_hierarchyid_fetch_bindcol(cursor: mssql_python.Cursor)
     assert udt_column.null_count == 1
 
 
-@pytest.mark.skip("TODO")
 def test_arrow_sql_ss_udt_hierarchyid_fetch_getdata(cursor: mssql_python.Cursor):
     select_sql = """
         SELECT filler, node
