@@ -156,9 +156,9 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
     cur.stmt.closeCursor() catch {};
 
     const apd = zodbc.Descriptor.AppParamDesc.fromStatement(cur.stmt) catch |err|
-        return cur.connection.odbcErrToPy(cur.stmt, "GetStmtAttr", err, .{ .thread_state_ptr = &thread_state });
+        return cur.odbcErrToPy("GetStmtAttr", err, &thread_state);
     const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(cur.stmt) catch |err|
-        return cur.connection.odbcErrToPy(cur.stmt, "GetStmtAttr", err, .{ .thread_state_ptr = &thread_state });
+        return cur.odbcErrToPy("GetStmtAttr", err, &thread_state);
     try put_common.bindList(
         cur,
         ipd,
@@ -174,14 +174,14 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
             error.ExecuteSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
-            else => return cur.connection.odbcErrToPy(cur.stmt, "Execute", err, .{ .thread_state_ptr = &thread_state }),
+            else => return cur.odbcErrToPy("Execute", err, &thread_state),
         };
     } else {
         cur.stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
             error.ExecDirectSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
-            else => return cur.connection.odbcErrToPy(cur.stmt, "ExecDirect", err, .{ .thread_state_ptr = &thread_state }),
+            else => return cur.odbcErrToPy("ExecDirect", err, &thread_state),
         };
     }
 
@@ -364,10 +364,10 @@ pub fn nextset(cur_obj: Obj, messages: Obj) !bool {
             cur.driver_indicated_no_next_set = true;
             return false;
         },
-        else => return cur.connection.odbcErrToPy(cur.stmt, "MoreResults", err, .{ .thread_state_ptr = &thread_state }),
+        else => return cur.odbcErrToPy("MoreResults", err, &thread_state),
     };
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return cur.connection.odbcErrToPy(cur.stmt, "RowCount", err, .{ .thread_state_ptr = &thread_state });
+        return cur.odbcErrToPy("RowCount", err, &thread_state);
 
     return true;
 }

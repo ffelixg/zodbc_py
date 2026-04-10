@@ -76,16 +76,14 @@ pub fn programmingError(self: *const @This(), comptime message: []const u8) erro
     );
 }
 
-pub fn odbcErrToPy(
+pub fn odbcErrToPyGeneral(
     self: *const @This(),
     has_handle: anytype,
     comptime name: []const u8,
     err: anytype,
-    opt: struct {
-        thread_state_ptr: ?*?*c.PyThreadState = null,
-    },
+    thread_state_ptr: ?*?*c.PyThreadState,
 ) error{PyErr} {
-    if (opt.thread_state_ptr) |thread_state| {
+    if (thread_state_ptr) |thread_state| {
         if (thread_state.*) |ts| {
             c.PyEval_RestoreThread(ts);
             thread_state.* = null;
@@ -157,4 +155,13 @@ pub fn odbcErrToPy(
             @compileError("Need to implement error handling for " ++ err_name);
         },
     }
+}
+
+pub fn odbcErrToPy(
+    self: *const @This(),
+    comptime name: []const u8,
+    err: anytype,
+    thread_state_ptr: ?*?*c.PyThreadState,
+) error{PyErr} {
+    return self.odbcErrToPyGeneral(self.con, name, err, thread_state_ptr);
 }

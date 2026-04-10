@@ -27,7 +27,7 @@ pub fn init(cursor: *const Cursor, allocator: std.mem.Allocator) !@This() {
         error.NumResultColsError,
         error.NumResultColsSuccessWithInfo,
         error.NumResultColsInvalidHandle,
-        => |err_i| return cursor.connection.odbcErrToPy(cursor.stmt, "NumResultCols", err_i, .{ .thread_state_ptr = &thread_state }),
+        => |err_i| return cursor.odbcErrToPy("NumResultCols", err_i, &thread_state),
 
         error.ColAttributeError,
         error.ColAttributeSuccessWithInfo,

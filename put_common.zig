@@ -109,23 +109,23 @@ fn bindSingle(
         if (param.data) |d| d.ptr else null,
         apd_length,
         param.ind.ptr,
-    ) catch |err| return cur.connection.odbcErrToPy(stmt, "BindParameter", err, .{ .thread_state_ptr = thread_state });
+    ) catch |err| return cur.odbcErrToPy("BindParameter", err, thread_state);
 
     switch (param.misc) {
         .dec => |info| {
             // setting concise type resets some apd related values I think
-            apd.setField(coln, .concise_type, param.c_type) catch |err| return cur.connection.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
-            apd.setField(coln, .precision, info.precision) catch |err| return cur.connection.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
-            apd.setField(coln, .scale, info.scale) catch |err| return cur.connection.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
-            apd.setField(coln, .data_ptr, param.data.?.ptr) catch |err| return cur.connection.odbcErrToPy(apd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
+            apd.setField(coln, .concise_type, param.c_type) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .precision, info.precision) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .scale, info.scale) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .data_ptr, param.data.?.ptr) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
         },
         .arrow_tvp => |*info| {
-            ipd.setFieldString(coln, .ss_type_name, info.table_name) catch |err| return cur.connection.odbcErrToPy(ipd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
+            ipd.setFieldString(coln, .ss_type_name, info.table_name) catch |err| return cur.connection.odbcErrToPyGeneral(ipd, "SetDescField", err, thread_state);
             if (info.schema_name) |s| {
-                ipd.setFieldString(coln, .ss_schema_name, s) catch |err| return cur.connection.odbcErrToPy(ipd, "SetDescField", err, .{ .thread_state_ptr = thread_state });
+                ipd.setFieldString(coln, .ss_schema_name, s) catch |err| return cur.connection.odbcErrToPyGeneral(ipd, "SetDescField", err, thread_state);
             }
 
-            stmt.setStmtAttr(.ss_param_focus, coln) catch |err| return cur.connection.odbcErrToPy(stmt, "SetStmtAttr", err, .{ .thread_state_ptr = thread_state });
+            stmt.setStmtAttr(.ss_param_focus, coln) catch |err| return cur.odbcErrToPy("SetStmtAttr", err, thread_state);
             errdefer stmt.setStmtAttr(.ss_param_focus, 0) catch {};
 
             try bindList(
@@ -136,7 +136,7 @@ fn bindSingle(
                 thread_state,
             );
 
-            stmt.setStmtAttr(.ss_param_focus, 0) catch |err| return cur.connection.odbcErrToPy(stmt, "SetStmtAttr", err, .{ .thread_state_ptr = thread_state });
+            stmt.setStmtAttr(.ss_param_focus, 0) catch |err| return cur.odbcErrToPy("SetStmtAttr", err, thread_state);
         },
         else => {},
     }

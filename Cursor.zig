@@ -61,3 +61,12 @@ pub fn collectMessages(self: *const Cursor, messages: Obj, thread_state: *?*c.Py
         }
     }
 }
+
+pub fn odbcErrToPy(
+    self: *const @This(),
+    comptime name: []const u8,
+    err: anytype,
+    thread_state_ptr: ?*?*c.PyThreadState,
+) error{PyErr} {
+    return self.connection.odbcErrToPyGeneral(self.stmt, name, err, thread_state_ptr);
+}
