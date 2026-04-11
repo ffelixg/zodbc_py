@@ -476,7 +476,9 @@ pub fn column_names(cur_obj: Obj, lowercase: bool) !?[]Obj {
         error.NoResultSet => return null,
         else => return err,
     };
-    return try cur.result_set.?.columnNames(lowercase);
+    const names_slice = try cur.result_set.?.columnNames(lowercase);
+    for (names_slice) |name| c.Py_INCREF(name);
+    return names_slice;
 }
 
 pub fn description(cur_obj: Obj, lowercase: bool) !Obj {

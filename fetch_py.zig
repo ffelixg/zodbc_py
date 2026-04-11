@@ -165,6 +165,7 @@ pub fn fetch_py(
                 try odbcToPy(bytes, conv, result_set.cursor.connection, native_uuid)
             else
                 c.Py_NewRef(c.Py_None());
+            defer c.Py_DECREF(py_val);
             switch (row_type) {
                 .tuple, .named => {
                     if (c.PyTuple_SetItem(
@@ -172,6 +173,7 @@ pub fn fetch_py(
                         @intCast(i_col),
                         py_val,
                     ) != 0) return py.PyErr;
+                    c.Py_INCREF(py_val);
                 },
                 .dict => {
                     if (c.PyDict_SetItem(
@@ -179,6 +181,8 @@ pub fn fetch_py(
                         names[i_col],
                         py_val,
                     ) != 0) return py.PyErr;
+                    c.Py_INCREF(py_val);
+                    c.Py_INCREF(names[i_col]);
                 },
             }
             i_col += 1;
