@@ -19,7 +19,6 @@ pub const Param = struct {
     ind: []i64,
     data: ?[]u8,
     ownership: enum { owned, borrowed, dae_u, dae_z, dae_U, dae_Z } = .owned,
-    name: ?[]u8 = null,
     misc: union(enum) {
         noinfo: void,
         varsize: void,
@@ -40,9 +39,6 @@ pub const Param = struct {
 
     pub fn deinit(param: *Param, ally: std.mem.Allocator) void {
         ally.free(param.ind);
-        if (param.name) |name| {
-            ally.free(name);
-        }
         if (param.data) |data| {
             switch (param.ownership) {
                 .owned => param.c_type.free(ally, data),
@@ -76,12 +72,14 @@ pub fn deinitParams(params: *ParamList, allocator: std.mem.Allocator) void {
 
 fn bindSingle(
     i_param: usize,
-    stmt: zodbc.Statement,
+    cur: *const @import("Cursor.zig"),
+    // stmt: zodbc.Statement,
     ipd: zodbc.Descriptor.ImpParamDesc,
     apd: zodbc.Descriptor.AppParamDesc,
     param: Param,
     thread_state: *?*c.PyThreadState,
 ) error{PyErr}!void {
+    const stmt = cur.stmt;
     const coln: u15 = @intCast(i_param + 1);
     const ipd_length: u64, const decimal_digits, const apd_length: i64 = switch (param.misc) {
         .dt => |info| .{
@@ -111,45 +109,41 @@ fn bindSingle(
         if (param.data) |d| d.ptr else null,
         apd_length,
         param.ind.ptr,
-    ) catch |err| return utils.odbcErrToPy(stmt, "BindParameter", err, thread_state);
+    ) catch |err| return cur.odbcErrToPy("BindParameter", err, thread_state);
 
     switch (param.misc) {
         .dec => |info| {
             // setting concise type resets some apd related values I think
-            apd.setField(coln, .concise_type, param.c_type) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, thread_state);
-            apd.setField(coln, .precision, info.precision) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, thread_state);
-            apd.setField(coln, .scale, info.scale) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, thread_state);
-            apd.setField(coln, .data_ptr, param.data.?.ptr) catch |err| return utils.odbcErrToPy(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .concise_type, param.c_type) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .precision, info.precision) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .scale, info.scale) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
+            apd.setField(coln, .data_ptr, param.data.?.ptr) catch |err| return cur.connection.odbcErrToPyGeneral(apd, "SetDescField", err, thread_state);
         },
         .arrow_tvp => |*info| {
-            ipd.setFieldString(coln, .ss_type_name, info.table_name) catch |err| return utils.odbcErrToPy(ipd, "SetDescField", err, thread_state);
+            ipd.setFieldString(coln, .ss_type_name, info.table_name) catch |err| return cur.connection.odbcErrToPyGeneral(ipd, "SetDescField", err, thread_state);
             if (info.schema_name) |s| {
-                ipd.setFieldString(coln, .ss_schema_name, s) catch |err| return utils.odbcErrToPy(ipd, "SetDescField", err, thread_state);
+                ipd.setFieldString(coln, .ss_schema_name, s) catch |err| return cur.connection.odbcErrToPyGeneral(ipd, "SetDescField", err, thread_state);
             }
 
-            stmt.setStmtAttr(.ss_param_focus, coln) catch |err| return utils.odbcErrToPy(stmt, "SetStmtAttr", err, thread_state);
+            stmt.setStmtAttr(.ss_param_focus, coln) catch |err| return cur.odbcErrToPy("SetStmtAttr", err, thread_state);
             errdefer stmt.setStmtAttr(.ss_param_focus, 0) catch {};
 
             try bindList(
-                stmt,
+                cur,
                 ipd,
                 apd,
                 info.param_list,
                 thread_state,
             );
 
-            stmt.setStmtAttr(.ss_param_focus, 0) catch |err| return utils.odbcErrToPy(stmt, "SetStmtAttr", err, thread_state);
+            stmt.setStmtAttr(.ss_param_focus, 0) catch |err| return cur.odbcErrToPy("SetStmtAttr", err, thread_state);
         },
         else => {},
-    }
-
-    if (param.name) |name| {
-        ipd.setFieldString(coln, .name, name) catch |err| return utils.odbcErrToPy(ipd, "SetDescField", err, thread_state);
     }
 }
 
 pub fn bindList(
-    stmt: zodbc.Statement,
+    cur: *const @import("Cursor.zig"),
     ipd: zodbc.Descriptor.ImpParamDesc,
     apd: zodbc.Descriptor.AppParamDesc,
     param_list: ParamList,
@@ -158,7 +152,7 @@ pub fn bindList(
     for (param_list.items, 0..) |param, i_param| {
         try bindSingle(
             i_param,
-            stmt,
+            cur,
             ipd,
             apd,
             param,
@@ -168,13 +162,13 @@ pub fn bindList(
 }
 
 pub fn checkTooManyParams(
-    stmt: zodbc.Statement,
+    cur: *const @import("Cursor.zig"),
     n_params: usize,
     thread_state: ?*?*c.PyThreadState,
 ) error{PyErr}!void {
     // Feels weird to do this after executing, but without preparing, this is how it has to be.
-    const n_params_sql = stmt.numParams() catch |err|
-        return utils.odbcErrToPy(stmt, "NumParams", err, thread_state);
+    const n_params_sql = cur.stmt.numParams() catch |err|
+        return cur.odbcErrToPy("NumParams", err, thread_state);
     if (n_params != n_params_sql) {
         return utils.raise(
             .ValueError,

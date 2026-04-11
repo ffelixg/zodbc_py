@@ -3,7 +3,6 @@ const py = @import("py");
 const zodbc = @import("zodbc");
 const c = py.py;
 const Obj = *c.PyObject;
-const PyFuncs = @import("PyFuncs.zig");
 const CDataType = zodbc.odbc.types.CDataType;
 const utils = @import("utils.zig");
 const fmt = @import("fmt.zig");
@@ -14,6 +13,8 @@ const ParamList = @import("put_common.zig").ParamList;
 const DAEInfo = @import("put_common.zig").DAEInfo;
 const deinitParams = @import("put_common.zig").deinitParams;
 const bindList = @import("put_common.zig").bindList;
+const Connection = @import("Connection.zig");
+const Cursor = @import("Cursor.zig");
 
 pub const Conv = enum {
     wchar,
@@ -30,7 +31,9 @@ pub const Conv = enum {
     // ss_timestampoffset, // TODO
     arrow_table,
 
-    pub fn fromValue(val: Obj, funcs: PyFuncs) !Conv {
+    pub fn fromValue(val: Obj, connection: *const Connection) !Conv {
+        const constructors = connection.py_mod_globals.class_constructors;
+
         if (c.Py_IsNone(val) == 1) {
             return .wchar;
         } else if (1 == c.PyFloat_Check(val)) {
@@ -47,18 +50,17 @@ pub const Conv = enum {
             return .binary;
         } else if (1 == c.PyUnicode_Check(val)) {
             return .wchar;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_datetime)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.datetime)) {
             return .type_timestamp;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_date)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.date)) {
             return .type_date;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_time)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.time)) {
             return .type_time_string;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_decimal)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.decimal)) {
             return .numeric_string;
-        } else if (1 == c.PyObject_IsInstance(val, funcs.cls_uuid)) {
+        } else if (1 == c.PyObject_IsInstance(val, constructors.uuid)) {
             return .guid;
         } else if (blk: {
-            // if (1 == c.PyObject_IsInstance(val, funcs.cls_arrow_table)) {
             const val_type = c.PyObject_Type(val) orelse return error.PyErr;
             defer c.Py_DECREF(val_type);
             const type_name = c.PyObject_GetAttrString(val_type, "__name__") orelse return error.PyErr;
@@ -70,7 +72,7 @@ pub const Conv = enum {
         }) {
             return .arrow_table;
         } else {
-            return error.CouldNotFindConversion;
+            return error.CannotConvertPythonParameterDataType;
         }
     }
 };
@@ -86,25 +88,15 @@ fn createOdbcVal(
 }
 
 pub fn toParams(
-    stmt: zodbc.Statement,
+    cursor: *const Cursor,
     py_params: Obj,
     allocator: std.mem.Allocator,
-    py_funcs: PyFuncs,
     prepared: *bool,
     query: []const u8,
 ) !ParamList {
     var thread_state_inner: ?*c.PyThreadState = null;
     const thread_state = &thread_state_inner;
 
-    const seq_or_dict: enum { seq, dict } = if ( //
-        c.PySequence_Check(py_params) == 1 //
-        and c.PyBytes_Check(py_params) != 1 //
-        and c.PyUnicode_Check(py_params) != 1 //
-        ) .seq else if (c.PyDict_Check(py_params) == 1) .dict else return py.raise(
-            .TypeError,
-            "Parameters must be a sequence or dict",
-            .{},
-        );
     const n_params = std.math.cast(usize, c.PyObject_Length(py_params)) orelse return error.PyErr;
 
     var params: ParamList = try .initCapacity(allocator, n_params);
@@ -113,28 +105,9 @@ pub fn toParams(
     if (n_params == 0)
         return params;
 
-    const items_iter = if (seq_or_dict == .dict) blk: {
-        const py_items = c.PyObject_CallMethod(py_params, "items", "") orelse return error.PyErr;
-        defer c.Py_DECREF(py_items);
-        break :blk c.PyObject_GetIter(py_items) orelse return error.PyErr;
-    } else null;
-    defer if (items_iter) |iter| c.Py_DECREF(iter);
-
     for (0..n_params) |i_param| {
-        const py_val, const py_param_name = if (seq_or_dict == .seq) .{
-            c.PySequence_GetItem(py_params, @intCast(i_param)) orelse return error.PyErr,
-            null,
-        } else blk: {
-            const item = c.PyIter_Next(items_iter) orelse return error.PyErr;
-            defer c.Py_DECREF(item);
-            std.debug.assert(c.PyObject_Length(item) == 2);
-            break :blk .{
-                c.PySequence_GetItem(item, 1) orelse return error.PyErr,
-                c.PySequence_GetItem(item, 0) orelse return error.PyErr,
-            };
-        };
+        const py_val = c.PySequence_GetItem(py_params, @intCast(i_param)) orelse return error.PyErr;
         defer c.Py_DECREF(py_val);
-        defer if (py_param_name) |pn| c.Py_DECREF(pn);
 
         const is_null = switch (c.Py_IsNone(py_val)) {
             1 => true,
@@ -174,7 +147,7 @@ pub fn toParams(
 
             continue;
         }
-        const conv = try Conv.fromValue(py_val, py_funcs);
+        const conv = try Conv.fromValue(py_val, cursor.connection);
 
         params.appendAssumeCapacity(switch (conv) {
             .wchar => .{
@@ -419,7 +392,7 @@ pub fn toParams(
                         .schema_name = schema_name,
                         .table_name = table_name,
                         .param_list = try put_arrow.batchToParams(
-                            stmt,
+                            cursor.stmt,
                             query,
                             prepared,
                             i_param,
@@ -436,14 +409,6 @@ pub fn toParams(
         const param = &params.items[i_param];
         if (param.data) |buf| {
             param.ind[0] = @intCast(buf.len);
-        }
-
-        if (py_param_name) |pn| {
-            var len: isize = 0;
-            const name = c.PyUnicode_AsUTF8AndSize(pn, &len) orelse return error.PyErr;
-            if (len < 0)
-                return error.PyErr;
-            param.name = try allocator.dupe(u8, name[0..@intCast(len)]);
         }
     }
 

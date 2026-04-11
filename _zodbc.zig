@@ -3,275 +3,64 @@ const builtin = @import("builtin");
 const py = @import("py");
 const zodbc = @import("zodbc");
 const utils = @import("utils.zig");
-const PyFuncs = @import("PyFuncs.zig");
-const FetchPy = @import("fetch_py.zig");
 const put_py = @import("put_py.zig");
-const fetch_py = FetchPy.fetch_py;
-const FetchArrow = @import("fetch_arrow.zig");
+const fetch_py = @import("fetch_py.zig").fetch_py;
 const put_arrow = @import("put_arrow.zig");
 const put_common = @import("put_common.zig");
 const arrow = @import("arrow.zig");
 const c = py.py;
 const Obj = *c.PyObject;
+const Connection = @import("Connection.zig");
+const Cursor = @import("Cursor.zig");
 
+const ConnectionCapsule = py.PyCapsule(Connection, "zodbc_connection", Connection.deinit);
+const CursorCapsule = py.PyCapsule(Cursor, "zodbc_cursor", Cursor.deinit);
 const PyErr = py.PyErr;
 
-const DebugAllocator = std.heap.DebugAllocator(.{
-    .never_unmap = true,
-    .retain_metadata = true,
-    .safety = true,
-    .thread_safe = true,
-});
-
-const EnvCon = struct {
-    env: zodbc.Environment,
-    con: zodbc.Connection,
-    py_funcs: PyFuncs,
-    closed: bool = false,
-    dbg_allocator: if (builtin.mode == .Debug) *DebugAllocator else void,
-    ally: std.mem.Allocator,
-
-    /// Only called via garbage collection
-    fn deinit(self: *EnvCon) callconv(.c) void {
-        if (!self.closed) {
-            self.con.endTran(.rollback) catch {};
-            self.con.disconnect() catch {};
-        }
-        self.py_funcs.deinit();
-        // TODO maybe use python warnings?
-        self.con.deinit() catch {};
-        self.env.deinit() catch {};
-        if (builtin.mode == .Debug) {
-            if (self.dbg_allocator.deinit() != .ok) @panic("Memory issue");
-            std.heap.c_allocator.destroy(self.dbg_allocator);
-        }
-    }
-};
-const ConnectionCapsule = py.PyCapsule(EnvCon, "zodbc_con", EnvCon.deinit);
-
-const Stmt = struct {
-    stmt: zodbc.Statement,
-    /// Keep a reference to the connection capsule so it isn't
-    /// accidentally garbage collected before all its statements
-    env_con_caps: Obj,
-    /// Borrowed reference
-    env_con: *const EnvCon,
-    dt7_fetch: utils.Dt7Fetch,
-    rowcount: i64 = -1,
-
-    result_set: ?struct {
-        result_set: zodbc.ResultSet,
-        stmt: *const Stmt,
-        cache_column_names: ?std.ArrayListUnmanaged([:0]const u8) = null,
-        cache_tuple_type: ?*c.PyTypeObject = null,
-        cache_fetch_py_state: ?FetchPy = null,
-        cache_fetch_arrow_state: ?FetchArrow = null,
-
-        fn init(stmt: *const Stmt, allocator: std.mem.Allocator) !@This() {
-            var thread_state = c.PyEval_SaveThread();
-            defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
-            const desc = try zodbc.Descriptor.AppRowDesc.fromStatement(stmt.stmt);
-            const result_set = zodbc.ResultSet.init(
-                stmt.stmt,
-                desc,
-                allocator,
-            ) catch |err| switch (err) {
-                error.NumResultColsError,
-                error.NumResultColsSuccessWithInfo,
-                error.NumResultColsInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "NumResultCols", err_i, &thread_state),
-
-                error.ColAttributeError,
-                error.ColAttributeSuccessWithInfo,
-                error.ColAttributeInvalidHandle,
-                error.ColAttributeNoData,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "ColAttribute", err_i, &thread_state),
-
-                error.BindColError,
-                error.BindColSuccessWithInfo,
-                error.BindColInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "BindCol", err_i, &thread_state),
-
-                error.SetStmtAttrError,
-                error.SetStmtAttrSuccessWithInfo,
-                error.SetStmtAttrInvalidHandle,
-                => |err_i| return utils.odbcErrToPy(stmt.stmt, "SetStmtAttr", err_i, &thread_state),
-
-                error.SetDescFieldError,
-                error.SetDescFieldSuccessWithInfo,
-                error.SetDescFieldInvalidHandle,
-                error.OutOfMemory,
-                => |err_i| return utils.odbcErrToPy(desc, "SetDescField", err_i, &thread_state),
-
-                error.NoResultSet => return error.@"No results",
-                inline else => |err_i| {
-                    if (comptime std.mem.startsWith(u8, @errorName(err_i), "Unsupported SQL Type: ")) {
-                        return err;
-                    }
-                    @compileError("Need to implement error handling for " ++ @errorName(err_i));
-                },
-            };
-            return .{
-                .result_set = result_set,
-                .stmt = stmt,
-            };
-        }
-
-        fn deinit(self: *@This()) !void {
-            if (self.cache_column_names) |*names| {
-                for (names.items) |name| {
-                    self.stmt.env_con.ally.free(name);
-                }
-                names.deinit(self.stmt.env_con.ally);
-            }
-            if (self.cache_tuple_type) |tp| {
-                c.Py_DECREF(@ptrCast(@alignCast(tp)));
-            }
-            if (self.cache_fetch_py_state) |fp| {
-                fp.deinit(self.stmt.env_con.ally);
-            }
-            if (self.cache_fetch_arrow_state) |fa| {
-                fa.deinit(self.stmt.env_con.ally);
-            }
-            try self.result_set.deinit();
-        }
-
-        pub fn columnNames(self: *@This()) ![][:0]const u8 {
-            if (self.cache_column_names) |names| {
-                return names.items;
-            }
-
-            const n_cols = self.result_set.n_cols;
-            var names = try std.ArrayListUnmanaged([:0]const u8).initCapacity(
-                self.stmt.env_con.ally,
-                n_cols,
-            );
-            errdefer names.deinit(self.stmt.env_con.ally);
-            errdefer for (names.items) |name| self.stmt.env_con.ally.free(name);
-
-            for (0..n_cols) |i_col| {
-                const col_name = try self.result_set.stmt.colAttributeString(
-                    @intCast(i_col + 1),
-                    .name,
-                    self.stmt.env_con.ally,
-                );
-                errdefer self.stmt.env_con.ally.free(col_name);
-                names.appendAssumeCapacity(col_name);
-            }
-            self.cache_column_names = names;
-            return names.items;
-        }
-
-        pub fn tupleType(self: *@This()) !*c.PyTypeObject {
-            if (self.cache_tuple_type) |tp| {
-                return tp;
-            }
-            const names = try self.columnNames();
-            const fields = try self.stmt.env_con.ally.alloc(c.PyStructSequence_Field, names.len + 1);
-            defer self.stmt.env_con.ally.free(fields);
-            fields[fields.len - 1] = c.PyStructSequence_Field{ .doc = null, .name = null };
-            for (names, 0..) |name, i_name| {
-                fields[i_name] = .{
-                    .doc = null,
-                    .name = name.ptr,
-                };
-            }
-
-            var desc: c.PyStructSequence_Desc = .{
-                .doc = "Rows from a zodbc query",
-                .n_in_sequence = @intCast(fields.len - 1),
-                .name = "zodbc.Row",
-                .fields = fields.ptr,
-            };
-            const tp = c.PyStructSequence_NewType(&desc) orelse return PyErr;
-            self.cache_tuple_type = tp;
-            return tp;
-        }
-
-        pub fn fetchPyState(self: *@This()) !FetchPy {
-            if (self.cache_fetch_py_state) |fp| {
-                return fp;
-            }
-            const fp = try FetchPy.init(
-                &self.result_set,
-                self.stmt.env_con.ally,
-                self.stmt.dt7_fetch,
-            );
-            self.cache_fetch_py_state = fp;
-            return fp;
-        }
-
-        pub fn fetchArrowState(self: *@This()) !FetchArrow {
-            // TODO error when switching between fetch py/arrow?
-            if (self.cache_fetch_arrow_state) |fa| {
-                return fa;
-            }
-            const fa = try FetchArrow.init(
-                &self.result_set,
-                self.stmt.env_con.ally,
-                self.stmt.dt7_fetch,
-            );
-            self.cache_fetch_arrow_state = fa;
-            return fa;
-        }
-    } = null,
-
-    fn deinit(self: *Stmt) callconv(.c) void {
-        deinit_err(self) catch {};
-    }
-
-    fn deinit_err(self: *Stmt) !void {
-        if (self.result_set) |*result_set| {
-            try result_set.deinit();
-            self.result_set = null;
-        }
-        try self.stmt.deinit();
-        c.Py_DECREF(self.env_con_caps);
-    }
-};
-const StmtCapsule = py.PyCapsule(Stmt, "zodbc_stmt", Stmt.deinit);
-
-pub fn connect(constr: []const u8, autocommit: bool) !Obj {
+pub fn connect(
+    constr: []const u8,
+    autocommit: bool,
+    py_mod_globals: Connection.PyModGlobals,
+) !Obj {
     const env = try zodbc.Environment.init(.v3_80);
     errdefer env.deinit() catch {};
     const con = try zodbc.Connection.init(env);
     errdefer con.deinit() catch {};
-    // on by default
-    if (!autocommit)
-        try con.setConnectAttr(.{ .autocommit = .off });
-    con.connectWithString(constr) catch |err| return utils.odbcErrToPy(con, "DriverConnect", err, null);
-    errdefer con.disconnect() catch {};
-
-    const py_funcs = try PyFuncs.init();
-    errdefer py_funcs.deinit();
-
     const dbg, const ally = if (builtin.mode == .Debug) blk: {
-        const dbg = std.heap.c_allocator.create(DebugAllocator) catch unreachable;
+        const dbg = std.heap.c_allocator.create(Connection.DebugAllocator) catch unreachable;
         dbg.* = .init;
         dbg.backing_allocator = std.heap.c_allocator;
         break :blk .{ dbg, dbg.allocator() };
     } else .{ void{}, std.heap.c_allocator };
 
-    return try ConnectionCapsule.create_capsule(EnvCon{
+    var connection: Connection = .{
         .env = env,
         .con = con,
-        .py_funcs = py_funcs,
         .dbg_allocator = dbg,
         .ally = ally,
-    });
+        .py_mod_globals = py_mod_globals,
+    };
+
+    // on by default
+    if (!autocommit)
+        try connection.con.setConnectAttr(.{ .autocommit = .off });
+    connection.con.connectWithString(constr) catch |err| return connection.odbcErrToPy("DriverConnect", err, null);
+    errdefer connection.con.disconnect() catch {};
+
+    return try ConnectionCapsule.create_capsule(connection);
 }
 
 pub fn setAutocommit(con: Obj, autocommit: bool) !void {
-    const env_con = try ConnectionCapsule.read_capsule(con);
-    try env_con.con.setConnectAttr(.{ .autocommit = if (autocommit) .on else .off });
+    const connection = try ConnectionCapsule.read_capsule(con);
+    try connection.con.setConnectAttr(.{ .autocommit = if (autocommit) .on else .off });
 }
 
 pub fn getAutocommit(con: Obj) !bool {
-    const env_con = try ConnectionCapsule.read_capsule(con);
+    const connection = try ConnectionCapsule.read_capsule(con);
     var odbc_buf: [1024]u8 = undefined;
     odbc_buf = std.mem.zeroes(@TypeOf(odbc_buf));
-    const autocommit = try env_con.con.getConnectAttr(
-        env_con.ally,
+    const autocommit = try connection.con.getConnectAttr(
+        connection.ally,
         .autocommit,
         odbc_buf[0..],
     );
@@ -281,37 +70,85 @@ pub fn getAutocommit(con: Obj) !bool {
     };
 }
 
+pub fn setTimeout(con: Obj, connection_timeout: u32) !void {
+    const connection = try ConnectionCapsule.read_capsule(con);
+    try connection.con.setConnectAttr(.{ .connection_timeout = connection_timeout });
+}
+
+pub fn getTimeout(con: Obj) !u32 {
+    const connection = try ConnectionCapsule.read_capsule(con);
+    var odbc_buf: [1024]u8 = undefined;
+    odbc_buf = std.mem.zeroes(@TypeOf(odbc_buf));
+    const connection_timeout = try connection.con.getConnectAttr(
+        connection.ally,
+        .connection_timeout,
+        odbc_buf[0..],
+    );
+    return connection_timeout.connection_timeout;
+}
+
 pub fn cursor(con: Obj, datetime2_7_fetch: utils.Dt7Fetch) !Obj {
-    const env_con = try ConnectionCapsule.read_capsule(con);
-    const stmt = try zodbc.Statement.init(env_con.con);
+    const connection = try ConnectionCapsule.read_capsule(con);
+    const stmt = try zodbc.Statement.init(connection.con);
     errdefer stmt.deinit() catch {};
-    return try StmtCapsule.create_capsule(.{
+    return try CursorCapsule.create_capsule(.{
         .stmt = stmt,
-        .env_con_caps = c.Py_NewRef(con),
-        .env_con = env_con,
+        .connection_capsule = c.Py_NewRef(con),
+        .connection = connection,
         .dt7_fetch = datetime2_7_fetch,
     });
 }
 
-pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
+inline fn ensureResultSetInitialized(cur: *Cursor, no_result_as_pyerr: bool) !void {
+    if (cur.result_set != null) return;
+    if (!cur.driver_indicated_no_next_set) {
+        if (@import("ResultSet.zig").init(
+            cur,
+            cur.connection.ally,
+        )) |result_set| {
+            cur.result_set = result_set;
+            return;
+        } else |err| switch (err) {
+            error.NoResultSet => {},
+            else => return err,
+        }
+    }
+    return if (no_result_as_pyerr)
+        cur.connection.programmingError("No results.  Previous SQL was not a query.")
+    else
+        return error.NoResultSet;
+}
 
+inline fn ensureResultSetClear(cur: *Cursor) !void {
+    cur.driver_indicated_no_next_set = false;
     if (cur.result_set) |*result_set| {
         try result_set.deinit();
-        // try cur.stmt.closeCursor();
         cur.result_set = null;
     }
+}
+
+pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj, messages: Obj) !void {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetClear(cur);
 
     var prepared = false;
-    var params = try put_py.toParams(
-        cur.stmt,
+    var params = put_py.toParams(
+        cur,
         py_params,
-        cur.env_con.ally,
-        cur.env_con.py_funcs,
+        cur.connection.ally,
         &prepared,
         query,
-    );
-    defer put_common.deinitParams(&params, cur.env_con.ally);
+    ) catch |err| switch (err) {
+        error.CannotConvertPythonParameterDataType => {
+            c.PyErr_SetString(
+                cur.connection.py_mod_globals.errors.ProgrammingError,
+                "Invalid parameter type.",
+            );
+            return PyErr;
+        },
+        else => return err,
+    };
+    defer put_common.deinitParams(&params, cur.connection.ally);
 
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
@@ -320,10 +157,12 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
     // Maybe better to discard individual result sets?
     cur.stmt.closeCursor() catch {};
 
-    const apd = try zodbc.Descriptor.AppParamDesc.fromStatement(cur.stmt);
-    const ipd = try zodbc.Descriptor.ImpParamDesc.fromStatement(cur.stmt);
+    const apd = zodbc.Descriptor.AppParamDesc.fromStatement(cur.stmt) catch |err|
+        return cur.odbcErrToPy("GetStmtAttr", err, &thread_state);
+    const ipd = zodbc.Descriptor.ImpParamDesc.fromStatement(cur.stmt) catch |err|
+        return cur.odbcErrToPy("GetStmtAttr", err, &thread_state);
     try put_common.bindList(
-        cur.stmt,
+        cur,
         ipd,
         apd,
         params,
@@ -336,132 +175,135 @@ pub fn execute(cur_obj: Obj, query: []const u8, py_params: Obj) !void {
         cur.stmt.execute() catch |err| switch (err) {
             error.ExecuteNoData => {},
             error.ExecuteNeedData => need_data = true,
-            error.ExecuteSuccessWithInfo => {},
-            else => return utils.odbcErrToPy(cur.stmt, "Execute", err, &thread_state),
+            error.ExecuteSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
+            else => return cur.odbcErrToPy("Execute", err, &thread_state),
         };
     } else {
         cur.stmt.execDirect(query) catch |err| switch (err) {
             error.ExecDirectNoData => {},
             error.ExecDirectNeedData => need_data = true,
-            error.ExecDirectSuccessWithInfo => {},
-            else => return utils.odbcErrToPy(cur.stmt, "ExecDirect", err, &thread_state),
+            error.ExecDirectSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
+            else => return cur.odbcErrToPy("ExecDirect", err, &thread_state),
         };
     }
 
     if (need_data) {
         try put_arrow.feedParams(
-            cur.stmt,
+            cur,
             false,
             void{},
             params,
-            cur.env_con.ally,
+            cur.connection.ally,
             &thread_state,
         );
     }
 
-    try put_common.checkTooManyParams(cur.stmt, params.items.len, &thread_state);
+    try put_common.checkTooManyParams(cur, params.items.len, &thread_state);
 
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "RowCount", err, &thread_state);
+        return cur.odbcErrToPy("RowCount", err, &thread_state);
 
     if (params.items.len > 0) cur.stmt.free(.reset_params) catch |err|
-        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, &thread_state);
+        return cur.odbcErrToPy("FreeStmt", err, &thread_state);
 }
 
-pub fn fetchmany(cur_obj: Obj, n_rows: ?usize) !Obj {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.env_con.ally);
-    }
+pub fn fetchtuples(cur_obj: Obj, n_rows: ?usize, native_uuid: bool) !Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetInitialized(cur, true);
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
-        &cur.result_set.?.result_set,
-        cur.env_con.ally,
+        &cur.result_set.?,
+        cur.connection.ally,
         n_rows,
-        &cur.env_con.py_funcs,
         .tuple,
         void{},
         void{},
+        native_uuid,
     );
 }
 
-pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize) !Obj {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.env_con.ally);
-    }
-
-    const names = try cur.result_set.?.columnNames();
-    for (names[0 .. names.len - 1], 0..) |name, i_name| {
-        for (names[i_name + 1 ..], 0..) |name2, i_name2| {
-            if (std.mem.eql(u8, name, name2)) {
-                return py.raise(
-                    .ValueError,
-                    "Column name '{s}' appears twice at positions {} and {}",
-                    .{ name, i_name, i_name2 },
-                );
-            }
-        }
-    }
-
+pub fn fetchnamed(
+    cur_obj: Obj,
+    n_rows: ?usize,
+    native_uuid: bool,
+    row_args: @import("fetch_py.zig").RowArgs,
+) !Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetInitialized(cur, true);
     return fetch_py(
         &try cur.result_set.?.fetchPyState(),
-        &cur.result_set.?.result_set,
-        cur.env_con.ally,
+        &cur.result_set.?,
+        cur.connection.ally,
         n_rows,
-        &cur.env_con.py_funcs,
+        .named,
+        void{},
+        row_args,
+        native_uuid,
+    );
+}
+
+pub fn fetchdicts(cur_obj: Obj, n_rows: ?usize, native_uuid: bool, lowercase: bool) !Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetInitialized(cur, true);
+    const names = try cur.result_set.?.columnNames(lowercase);
+    return fetch_py(
+        &try cur.result_set.?.fetchPyState(),
+        &cur.result_set.?,
+        cur.connection.ally,
+        n_rows,
         .dict,
         names,
         void{},
+        native_uuid,
     );
 }
 
-pub fn fetchnamed(cur_obj: Obj, n_rows: ?usize) !Obj {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, cur.env_con.ally);
+pub fn skip(cur_obj: Obj, n_rows: usize) !void {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetInitialized(cur, true);
+    for (0..n_rows) |_| {
+        if (try cur.result_set.?.result_set.borrowRow() == null) {
+            return;
+        }
     }
-    return fetch_py(
-        &try cur.result_set.?.fetchPyState(),
-        &cur.result_set.?.result_set,
-        cur.env_con.ally,
-        n_rows,
-        &cur.env_con.py_funcs,
-        .named,
-        void{},
-        try cur.result_set.?.tupleType(),
-    );
 }
 
-pub fn exp_put(val: Obj, con: Obj) ![]const u8 {
-    const env_con = try ConnectionCapsule.read_capsule(con);
-    return @tagName(try @import("put_py.zig").Conv.fromValue(val, env_con.py_funcs));
+fn info_to_py_string(tag: zodbc.odbc.info.InfoTypeString, connection: *const Connection) !Obj {
+    const info = connection.con.getInfoString(
+        connection.ally,
+        tag,
+    ) catch |err| return connection.odbcErrToPy("GetInfo", err, null);
+    defer connection.ally.free(info);
+    // ld.so assertion trips in debug mode without inlining, maybe zig bug? TODO try again in 0.16
+    return @call(.always_inline, py.zig_to_py, .{info});
 }
 
-pub fn getinfo(con: Obj, info_name: []const u8) !Obj {
-    const env_con = try ConnectionCapsule.read_capsule(con);
+fn info_to_py_other(tag: zodbc.odbc.info.InfoType, connection: *const Connection, enum_as_int: bool) !Obj {
+    switch (tag) {
+        inline else => |tag_comp| {
+            const info = connection.con.getInfoComptime(
+                tag_comp,
+            ) catch |err| return connection.odbcErrToPy("GetInfo", err, null);
+            if (@typeInfo(@TypeOf(info)) == .@"enum") {
+                if (enum_as_int) {
+                    return py.zig_to_py(@intFromEnum(info));
+                } else {
+                    return py.zig_to_py(@tagName(info));
+                }
+            } else {
+                return py.zig_to_py(info);
+            }
+        },
+    }
+}
+
+pub fn getinfo_named(con: Obj, info_name: []const u8) !Obj {
+    const connection = try ConnectionCapsule.read_capsule(con);
     if (std.meta.stringToEnum(zodbc.odbc.info.InfoTypeString, info_name)) |tag| {
-        const info = env_con.con.getInfoString(
-            env_con.ally,
-            tag,
-        ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
-        defer env_con.ally.free(info);
-        // ld.so assertion trips in debug mode without inlining, maybe zig bug? TODO try again in 0.16
-        return @call(.always_inline, py.zig_to_py, .{info});
+        return try info_to_py_string(tag, connection);
     }
     if (std.meta.stringToEnum(zodbc.odbc.info.InfoType, info_name)) |tag| {
-        switch (tag) {
-            inline else => |tag_comp| {
-                const info = env_con.con.getInfoComptime(
-                    tag_comp,
-                ) catch |err| return utils.odbcErrToPy(env_con.con, "GetInfo", err, null);
-                if (@typeInfo(@TypeOf(info)) == .@"enum") {
-                    return py.zig_to_py(@tagName(info));
-                } else {
-                    return py.zig_to_py(info);
-                }
-            },
-        }
+        return try info_to_py_other(tag, connection, false);
     }
 
     const msg = comptime blk: {
@@ -487,78 +329,89 @@ pub fn getinfo(con: Obj, info_name: []const u8) !Obj {
     return py.raise(.ValueError, msg, .{info_name});
 }
 
+pub fn getinfo(con: Obj, info_int: u16) !Obj {
+    const connection = try ConnectionCapsule.read_capsule(con);
+    if (std.enums.fromInt(zodbc.odbc.info.InfoType, info_int)) |tag| {
+        return try info_to_py_other(tag, connection, true);
+    } else if (std.enums.fromInt(zodbc.odbc.info.InfoTypeString, info_int)) |tag| {
+        return try info_to_py_string(tag, connection);
+    } else {
+        return py.raise(.ValueError, "Unknown GetInfo Enum: {d}", .{info_int});
+    }
+}
+
 pub fn commit(con: Obj) !void {
-    const env_con = try ConnectionCapsule.read_capsule(con);
+    const connection = try ConnectionCapsule.read_capsule(con);
     const thread_state = c.PyEval_SaveThread();
     defer c.PyEval_RestoreThread(thread_state);
-    try env_con.con.endTran(.commit);
+    try connection.con.endTran(.commit);
 }
 
 pub fn rollback(con: Obj) !void {
-    const env_con = try ConnectionCapsule.read_capsule(con);
+    const connection = try ConnectionCapsule.read_capsule(con);
     const thread_state = c.PyEval_SaveThread();
     defer c.PyEval_RestoreThread(thread_state);
-    try env_con.con.endTran(.rollback);
+    try connection.con.endTran(.rollback);
 }
 
-pub fn nextset(cur_obj: Obj) !bool {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set) |*result_set| {
-        try result_set.deinit();
-        cur.result_set = null;
-    }
+pub fn nextset(cur_obj: Obj, messages: Obj) !bool {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetClear(cur);
+
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
     cur.stmt.moreResults() catch |err| switch (err) {
-        error.MoreResultsNoData => return false,
-        else => return utils.odbcErrToPy(cur.stmt, "MoreResults", err, &thread_state),
+        error.MoreResultsSuccessWithInfo => try cur.collectMessages(messages, &thread_state),
+        error.MoreResultsNoData => {
+            cur.driver_indicated_no_next_set = true;
+            return false;
+        },
+        else => return cur.odbcErrToPy("MoreResults", err, &thread_state),
     };
     cur.rowcount = cur.stmt.rowCount() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "RowCount", err, &thread_state);
+        return cur.odbcErrToPy("RowCount", err, &thread_state);
 
     return true;
 }
 
 pub fn con_close(con: Obj) !void {
-    const env_con = try ConnectionCapsule.read_capsule(con);
-    if (env_con.closed) return;
-    env_con.closed = true;
-    const err1 = env_con.con.endTran(.rollback);
-    const err2 = env_con.con.disconnect();
-    err1 catch |err| return utils.odbcErrToPy(env_con.con, "EndTran", err, null);
-    err2 catch |err| return utils.odbcErrToPy(env_con.con, "Disconnect", err, null);
+    const connection = try ConnectionCapsule.read_capsule(con);
+    if (connection.closed) return;
+    connection.closed = true;
+    const err1 = connection.con.endTran(.rollback);
+    const err2 = connection.con.disconnect();
+    err1 catch |err| return connection.odbcErrToPy("EndTran", err, null);
+    err2 catch |err| return connection.odbcErrToPy("Disconnect", err, null);
 }
 
 pub fn con_closed(con: Obj) !bool {
-    const env_con = try ConnectionCapsule.read_capsule(con);
-    return env_con.closed;
+    const connection = try ConnectionCapsule.read_capsule(con);
+    return connection.closed;
 }
 
-pub fn cur_deinit(cur: Obj) !void {
-    const stmt = try StmtCapsule.read_capsule(cur);
-    try stmt.deinit_err();
+pub fn cur_deinit(cur_obj: Obj) !void {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try cur.deinit_err();
 }
 
 pub fn rowcount(cur_obj: Obj) !i64 {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
+    const cur = try CursorCapsule.read_capsule(cur_obj);
     return cur.rowcount;
 }
 
 pub fn cancel(cur_obj: Obj) !void {
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
-    const cur = try StmtCapsule.read_capsule(cur_obj);
+    const cur = try CursorCapsule.read_capsule(cur_obj);
     cur.stmt.cancel() catch |err| switch (err) {
         error.CancelSuccessWithInfo => {}, // happens sometimes with sql server and no info is provided
-        else => return utils.odbcErrToPy(cur.stmt, "Cancel", err, &thread_state),
+        else => return cur.odbcErrToPy("Cancel", err, &thread_state),
     };
 }
 
 pub fn arrow_batch(cur_obj: Obj, n_rows: usize) !struct { Obj, Obj } {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set == null) {
-        cur.result_set = try .init(cur, arrow.ally);
-    }
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetInitialized(cur, true);
 
     const fetch_arrow = try cur.result_set.?.fetchArrowState();
 
@@ -574,15 +427,19 @@ pub fn arrow_batch(cur_obj: Obj, n_rows: usize) !struct { Obj, Obj } {
     };
 }
 
-pub fn executemany_arrow(cur_obj: Obj, query: []const u8, schema_caps: Obj, array_caps: Obj) !void {
+pub fn executemany_arrow(
+    cur_obj: Obj,
+    query: []const u8,
+    schema_caps: Obj,
+    array_caps: Obj,
+    messages: Obj,
+) !void {
     const schema_batch = try arrow.SchemaCapsule.read_capsule(schema_caps);
     const array_batch = try arrow.ArrayCapsule.read_capsule(array_caps);
 
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set) |*result_set| {
-        try result_set.deinit();
-        cur.result_set = null;
-    }
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetClear(cur);
+
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |t_state| c.PyEval_RestoreThread(t_state);
     // Fixes issue with multiple execute calls without fetches but can error.
@@ -591,38 +448,130 @@ pub fn executemany_arrow(cur_obj: Obj, query: []const u8, schema_caps: Obj, arra
 
     errdefer cur.stmt.free(.reset_params) catch {};
     put_arrow.executeMany(
-        cur.stmt,
+        cur,
         query,
         schema_batch,
         array_batch,
-        cur.env_con.ally,
+        cur.connection.ally,
         &thread_state,
+        messages,
     ) catch |err| switch (err) {
         error.PyErr => return PyErr,
-        error.OutOfMemory => return utils.raise(.Exception, "Ran out of memory", .{}, &thread_state),
+        error.OutOfMemory => return utils.pyOutOfMemory(),
     };
     cur.stmt.free(.reset_params) catch |err|
-        return utils.odbcErrToPy(cur.stmt, "FreeStmt", err, &thread_state);
+        return cur.odbcErrToPy("FreeStmt", err, &thread_state);
 }
 
 pub fn close_cursor(cur_obj: Obj) !void {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    if (cur.result_set) |*result_set| {
-        try result_set.deinit();
-        cur.result_set = null;
-    }
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try ensureResultSetClear(cur);
     cur.stmt.closeCursor() catch |err|
-        return utils.odbcErrToPy(cur.stmt, "CloseCursor", err, null);
+        return cur.odbcErrToPy("CloseCursor", err, null);
 }
 
-pub fn column_names(cur_obj: Obj) !?[][:0]const u8 {
-    const cur = try StmtCapsule.read_capsule(cur_obj);
-    const RST = @typeInfo(@FieldType(Stmt, "result_set")).optional.child;
-    if (cur.result_set == null) {
-        cur.result_set = RST.init(cur, cur.env_con.ally) catch |err| switch (err) {
-            error.@"No results" => return null,
-            else => return err,
-        };
+pub fn column_names(cur_obj: Obj, lowercase: bool) !?[]Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    ensureResultSetInitialized(cur, false) catch |err| switch (err) {
+        error.NoResultSet => return null,
+        else => return err,
+    };
+    const names_slice = try cur.result_set.?.columnNames(lowercase);
+    for (names_slice) |name| c.Py_INCREF(name);
+    return names_slice;
+}
+
+pub fn description(cur_obj: Obj, lowercase: bool) !Obj {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    ensureResultSetInitialized(cur, false) catch |err| switch (err) {
+        error.NoResultSet => return c.Py_NewRef(c.Py_None()),
+        else => return err,
+    };
+    return try cur.result_set.?.description(lowercase);
+}
+
+pub fn drivers(ally: std.mem.Allocator) ![][]const u8 {
+    const env = try zodbc.Environment.init(.v3_80);
+    defer env.deinit() catch {};
+    var list = try std.ArrayListUnmanaged([]const u8).initCapacity(ally, 5);
+
+    var buf: [4096]u16 = undefined;
+    var direction: u8 = zodbc.c.SQL_FETCH_FIRST;
+    var n_fetched: i16 = 0;
+    while (true) {
+        // TODO put this in zodbc
+        switch (zodbc.c.SQLDriversW(
+            env.handle().?,
+            direction,
+            &buf,
+            @intCast(buf.len),
+            &n_fetched,
+            null,
+            0,
+            null,
+        )) {
+            zodbc.c.SQL_SUCCESS, zodbc.c.SQL_SUCCESS_WITH_INFO => {},
+            zodbc.c.SQL_NO_DATA => break,
+            else => return error.@"SQLDriversW error",
+        }
+        direction = zodbc.c.SQL_FETCH_NEXT;
+        try list.append(
+            ally,
+            try std.unicode.wtf16LeToWtf8Alloc(ally, buf[0..@intCast(n_fetched)]),
+        );
     }
-    return try cur.result_set.?.columnNames();
+    return list.items;
+}
+
+pub fn dataSources(ally: std.mem.Allocator) !struct { keys: [][]const u8, vals: [][]const u8 } {
+    const env = try zodbc.Environment.init(.v3_80);
+    defer env.deinit() catch {};
+    var keys = try std.ArrayListUnmanaged([]const u8).initCapacity(ally, 5);
+    var vals = try std.ArrayListUnmanaged([]const u8).initCapacity(ally, 5);
+
+    var buf_key: [4096]u16 = undefined;
+    var buf_val: [4096]u16 = undefined;
+    var n_fetched_key: i16 = 0;
+    var n_fetched_val: i16 = 0;
+    var direction: u8 = zodbc.c.SQL_FETCH_FIRST;
+    while (true) {
+        // TODO put this in zodbc
+        switch (zodbc.c.SQLDataSourcesW(
+            env.handle().?,
+            direction,
+            &buf_key,
+            @intCast(buf_key.len),
+            &n_fetched_key,
+            &buf_val,
+            @intCast(buf_val.len),
+            &n_fetched_val,
+        )) {
+            zodbc.c.SQL_SUCCESS, zodbc.c.SQL_SUCCESS_WITH_INFO => {},
+            zodbc.c.SQL_NO_DATA => break,
+            else => return error.@"SQLDataSourcesW error",
+        }
+        direction = zodbc.c.SQL_FETCH_NEXT;
+        try keys.append(
+            ally,
+            try std.unicode.wtf16LeToWtf8Alloc(ally, buf_key[0..@intCast(n_fetched_key)]),
+        );
+        try vals.append(
+            ally,
+            try std.unicode.wtf16LeToWtf8Alloc(ally, buf_val[0..@intCast(n_fetched_val)]),
+        );
+    }
+    return .{ .keys = keys.items, .vals = vals.items };
+}
+
+pub fn getNoScan(cur_obj: Obj) !bool {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    return switch (try cur.stmt.getStmtAttr(.noscan)) {
+        .on => true,
+        .off => false,
+    };
+}
+
+pub fn setNoScan(cur_obj: Obj, noscan: bool) !void {
+    const cur = try CursorCapsule.read_capsule(cur_obj);
+    try cur.stmt.setStmtAttr(.noscan, if (noscan) .on else .off);
 }

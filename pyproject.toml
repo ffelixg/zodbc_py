@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools", "import_zig==0.15.2"]
+requires = ["setuptools", "import_zig==0.15.3"]
 build-backend = "setuptools.build_meta"
 
 [project]

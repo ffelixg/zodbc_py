@@ -181,3 +181,26 @@ pub inline fn parseDecimal(dec: []const u8) !zodbc.c.SQL_NUMERIC_STRUCT {
         .scale = scale,
     };
 }
+
+pub fn uuidToString(uuid: zodbc.c.SQLGUID) [36]u8 {
+    var ret: [36]u8 = undefined;
+    const out = std.fmt.bufPrint(
+        &ret,
+        "{X:0>8}-{X:0>4}-{X:0>4}-{X:0>2}{X:0>2}-{X:0>2}{X:0>2}{X:0>2}{X:0>2}{X:0>2}{X:0>2}",
+        .{
+            uuid.Data1,
+            uuid.Data2,
+            uuid.Data3,
+            uuid.Data4[0],
+            uuid.Data4[1],
+            uuid.Data4[2],
+            uuid.Data4[3],
+            uuid.Data4[4],
+            uuid.Data4[5],
+            uuid.Data4[6],
+            uuid.Data4[7],
+        },
+    ) catch unreachable;
+    std.debug.assert(out.len == ret.len);
+    return ret;
+}

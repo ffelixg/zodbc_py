@@ -15,8 +15,8 @@ class ZigBuilder(build_ext):
             directory={"path": ".", "root_source_file": "_zodbc.zig"},
             imports={
                 'zodbc': {
-                    "url": "https://github.com/ffelixg/zodbc/archive/c109265369a9c028aef3cae5ac4049bbfd6c35ad.tar.gz",
-                    "hash": "zodbc-0.0.0-NOqtRyPCAwDgrXF89Cok1l-zbKvYx96KOLepcjkAEk3b",
+                    "url": "https://github.com/ffelixg/zodbc/archive/e31fcbdfb047c960e746d33e563c93f4cf0e08b9.tar.gz",
+                    "hash": "zodbc-0.0.0-NOqtR8fCAwBkXQat0Srzn1uVmUCmxuG_4I5uwgpxzNZB",
                 },
                 'zeit': {
                     "url": "https://github.com/rockorager/zeit/archive/74be5a2afb346b2a6a6349abbb609e89ec7e65a6.tar.gz",

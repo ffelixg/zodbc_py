@@ -3,7 +3,6 @@ const py = @import("py");
 const zodbc = @import("zodbc");
 const c = py.py;
 const Obj = *c.PyObject;
-const PyFuncs = @import("PyFuncs.zig");
 const fmt = @import("fmt.zig");
 const utils = @import("utils.zig");
 const pyCall = utils.pyCall;

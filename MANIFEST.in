@@ -1,6 +1,8 @@
 include _zodbc.zig
-include PyFuncs.zig
 include arrow.zig
+include Connection.zig
+include Cursor.zig
+include ResultSet.zig
 include fetch_arrow.zig
 include fetch_py.zig
 include put_arrow.zig
