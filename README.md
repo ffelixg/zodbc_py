@@ -1,6 +1,6 @@
 # zodbc
 
-This odbc client tries to be compatible with the DB API 2 Specification, while also treating pyarrow compatibility as a first class citizen. At the moment it is tested with the msodbc driver. Compilation and installation is made easy by ziglang being a simple build dependency. The only system dependencies for compilation should be development headers for unixodbc (if on linux) and python.
+This odbc client tries to mirror pyodbc's interface and behavior, while also treating pyarrow compatibility as a first class citizen and providing various performance benefits. At the moment it is only tested with the msodbc driver. Compilation and installation is made easy by ziglang being a simple build dependency. The only system dependencies for compilation should be development headers for unixodbc (if on linux) and python.
 
 
 # Installation
@@ -8,6 +8,7 @@ This odbc client tries to be compatible with the DB API 2 Specification, while a
 ```bash
 pip install zodbc
 ```
+On Linux you may also need the driver manager `unixodbc` as well as the odbc driver for your database, like [msodbcsql](https://learn.microsoft.com/en-us/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
 
 
 # Features
@@ -33,9 +34,13 @@ con.commit()  # Transactions, autocommit is disabled by default
 ```
 
 
-## Additional fetch methods
+## Fetch methods
 
-The DB API 2 fetch methods `fetchone`, `fetchmany` and `fetchall` return (lists of) tuples. Additionally, there is `fetch_named` which returns a list of named tuples, which allows accessing fields by attribute name like `row.a` as well as `fetch_dict` which returns a list of dicts. `fetch_dict` requires unique column names in the query. These methods are implemented directly in Zig and should therefore be more efficient than fetching tuples and converting them in python.
+- The DB API 2 fetch methods `fetchone`, `fetchmany` and `fetchall` return (lists of) Rows, which are essentially tuples that also allow named access.
+- `fetchtuples` returns a list of tuples. Most performant option for fetching python types
+- `fetchdicts` returns a list of dictionary records. Marginally less performant than tuples, but significantly more performant than fetching tuples and creating dictionarys from them.
+- `arrow` returns the entire result set as an Arrow Table. Best performance, as python type overhead is skipped entirely
+- `arrow_batch` returns a single Arrow RecordBatch of specified size. Building block for `arrow`.
 
 
 ## Apache Arrow
@@ -52,12 +57,6 @@ cur.executemany_arrow(
     pa.RecordBatch.from_arrays([pa.array([1, 2, 3])], ["a"])
 )
 cur.execute("select * from t1").fetchall()  # [(1,), (2,), (3,)]
-```
-
-Arrow RecordBatches can be fetched from a query result.
-
-```py
-cur.execute("select 1 a").fetch_arrow()
 ```
 
 Arrow RecordBatches can be used as a table valued parameter for MS SQL.
@@ -78,13 +77,3 @@ assert cur.execute(
     ]
 ).fetchone()[0] == 3
 ```
-
-
-# Differences with pyodbc
-
-- UUID is always returned as a python UUID object (no pyodbc.native_uuid global variable)
-- No output conversion (add_output_converter connection method)
-- More explicit:
-    - No `execute(query, param1, param2)` => params must be passed as sequence
-    - No Cursor.commit, instead use Cursor.connection.commit
-- Connection.getinfo takes a string instead of the odbc enum value
