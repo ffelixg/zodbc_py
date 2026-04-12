@@ -50,7 +50,7 @@ const Conversions = enum {
 
     fn ArrowType(tag: Conversions) type {
         return switch (tag) {
-            .wchar => u32,
+            .wchar => u64,
             .sshort => tag.Type(),
             .ushort => tag.Type(),
             .slong => tag.Type(),
@@ -62,9 +62,9 @@ const Conversions = enum {
             .utinyint => tag.Type(),
             .sbigint => tag.Type(),
             .ubigint => tag.Type(),
-            .binary => u32,
+            .binary => u64,
             .numeric => i128,
-            .guid => tag.Type(),
+            .guid => u32,
             .type_date => i32,
             .type_time => i32,
             .type_timestamp__second => i64,
@@ -87,7 +87,7 @@ const Conversions = enum {
 
     fn isVarArrow(tag: Conversions) bool {
         return switch (tag) {
-            .wchar, .binary, .ss_timestampoffset__string, .type_timestamp__string => true,
+            .wchar, .binary, .ss_timestampoffset__string, .type_timestamp__string, .guid => true,
             else => false,
         };
     }
@@ -111,45 +111,6 @@ const Schema = struct {
     format: []const u8,
     nullable: bool,
 
-    /// Clones contents of Schema
-    fn produce(self: @This()) !arrow.ArrowSchema {
-        const Private = struct {
-            name: [:0]u8,
-            format: [:0]u8,
-
-            fn deinit(private: *@This()) void {
-                arrow.ally.free(private.name);
-                arrow.ally.free(private.format);
-                arrow.ally.destroy(private);
-            }
-        };
-
-        const name = try arrow.ally.dupeZ(u8, self.name);
-        errdefer arrow.ally.free(name);
-        const format = try arrow.ally.dupeZ(u8, self.format);
-        errdefer arrow.ally.free(format);
-        const private = try arrow.ally.create(Private);
-        private.* = Private{
-            .name = name,
-            .format = format,
-        };
-        errdefer arrow.ally.destroy(private);
-
-        return arrow.ArrowSchema{
-            .name = name.ptr,
-            .format = format.ptr,
-            .flags = if (self.nullable) 2 else 0,
-            .release = struct {
-                fn release(schema: *arrow.ArrowSchema) callconv(.c) void {
-                    const private_inner: *Private = @ptrCast(@alignCast(schema.private_data));
-                    private_inner.deinit();
-                    schema.release = null;
-                }
-            }.release,
-            .private_data = @ptrCast(private),
-        };
-    }
-
     fn deinit(self: @This(), allocator: std.mem.Allocator) void {
         allocator.free(self.name);
         allocator.free(self.format);
@@ -162,19 +123,17 @@ fn bitSetLen(n_rows: usize) usize {
 
 const Array = struct {
     data: ?[]u8,
-    data_current: usize = 0,
     value: []u8,
     valid_mem: []std.DynamicBitSetUnmanaged.MaskInt,
     tag: Conversions,
-    ownership_stolen: bool = false,
-    n_rows_max: usize,
 
-    inline fn valid(self: *@This()) std.DynamicBitSetUnmanaged {
-        return .{ .bit_length = self.n_rows_max, .masks = self.valid_mem.ptr };
+    inline fn valid(self: *@This(), n_rows_max: usize) std.DynamicBitSetUnmanaged {
+        return .{ .bit_length = n_rows_max, .masks = self.valid_mem.ptr };
     }
 
-    fn init(n_rows: usize, tag: Conversions, allocator: std.mem.Allocator) !@This() {
-        const valid_mem = try allocator.alignedAlloc(std.DynamicBitSetUnmanaged.MaskInt, .of(usize), bitSetLen(n_rows));
+    fn init(n_rows: usize, tag: Conversions, arena: *std.heap.ArenaAllocator) !@This() {
+        const allocator = arena.allocator();
+        const valid_mem = try allocator.alignedAlloc(std.DynamicBitSetUnmanaged.MaskInt, .of(u128), bitSetLen(n_rows));
         errdefer allocator.free(valid_mem);
         @memset(valid_mem, 0);
 
@@ -183,23 +142,22 @@ const Array = struct {
             inline else => |comp_tag| {
                 const T = comp_tag.ArrowType();
                 if (comptime comp_tag.isVarArrow()) {
-                    comptime std.debug.assert(T == u32);
-                    const value = try allocator.alignedAlloc(T, .of(usize), n_rows + 1);
+                    comptime std.debug.assert(T == u64 or T == u32);
+                    const value = try allocator.alignedAlloc(T, .of(u128), n_rows + 1);
                     errdefer allocator.free(value);
                     value[0] = 0;
-                    const data = try allocator.alignedAlloc(u8, .of(usize), n_rows * 42);
+                    const data = try allocator.alignedAlloc(u8, .of(u128), n_rows * 42);
                     errdefer allocator.free(data);
                     return .{
                         .data = data,
                         .value = @ptrCast(value),
                         .valid_mem = valid_mem,
                         .tag = comp_tag,
-                        .n_rows_max = n_rows,
                     };
                 }
                 if (comp_tag == .bit) {
                     comptime std.debug.assert(T == std.DynamicBitSetUnmanaged.MaskInt);
-                    const bitset_mem = try allocator.alignedAlloc(T, .of(usize), bitSetLen(n_rows));
+                    const bitset_mem = try allocator.alignedAlloc(T, .of(u128), bitSetLen(n_rows));
                     errdefer allocator.free(bitset_mem);
                     @memset(bitset_mem, 0);
                     return .{
@@ -207,57 +165,18 @@ const Array = struct {
                         .value = @ptrCast(bitset_mem),
                         .valid_mem = valid_mem,
                         .tag = comp_tag,
-                        .n_rows_max = n_rows,
                     };
                 }
-                const value = try allocator.alignedAlloc(T, .of(usize), n_rows);
+                const value = try allocator.alignedAlloc(T, .of(u128), n_rows);
                 errdefer allocator.free(value);
                 return .{
                     .data = null,
                     .value = @ptrCast(value),
                     .valid_mem = valid_mem,
                     .tag = comp_tag,
-                    .n_rows_max = n_rows,
                 };
             },
         }
-    }
-
-    fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
-        if (self.ownership_stolen) return;
-        if (self.data) |data| {
-            allocator.free(data);
-        }
-        allocator.free(self.valid_mem);
-
-        switch (self.tag) {
-            .begin_row, .end_row => unreachable,
-            inline else => |comp_tag| {
-                allocator.free(@as([]comp_tag.ArrowType(), @ptrCast(@alignCast(self.value))));
-            },
-        }
-    }
-
-    /// Steals the ownership of self
-    fn produce(self: *@This(), n_rows: usize) !arrow.ArrowArray {
-        const buffers = try arrow.ally.alloc(?[*]u8, 3);
-        errdefer arrow.ally.free(buffers);
-
-        buffers[0] = @ptrCast(self.valid_mem.ptr);
-        buffers[1] = self.value.ptr;
-        if (self.data) |data| {
-            buffers[2] = data.ptr;
-        } else {
-            buffers[2] = null;
-        }
-        self.ownership_stolen = true;
-        return .{
-            .length = @intCast(n_rows),
-            .null_count = @intCast(n_rows - self.valid().count()),
-            .n_buffers = if (self.data != null) 3 else 2,
-            .buffers = buffers.ptr,
-            .private_data = @ptrCast(self),
-        };
     }
 };
 
@@ -275,7 +194,7 @@ pub fn init(res: *const zodbc.ResultSet, allocator: std.mem.Allocator, dt7_fetch
         cycle[i_col] = switch (col.c_type) {
             inline else => |c_type| blk_outer: {
                 const tag: Conversions, const fmt_raw = switch (c_type) {
-                    .wchar => .{ .wchar, "u" },
+                    .wchar => .{ .wchar, "U" },
                     .sshort => .{ .sshort, "s" },
                     .ushort => .{ .ushort, "S" },
                     .slong => .{ .slong, "i" },
@@ -287,8 +206,8 @@ pub fn init(res: *const zodbc.ResultSet, allocator: std.mem.Allocator, dt7_fetch
                     .utinyint => .{ .utinyint, "C" },
                     .sbigint => .{ .sbigint, "l" },
                     .ubigint => .{ .ubigint, "L" },
-                    .binary => .{ .binary, "z" },
-                    .guid => .{ .guid, "w:16" },
+                    .binary => .{ .binary, "Z" },
+                    .guid => .{ .guid, "u" },
                     .numeric => .{ .numeric, "d:{},{}" },
                     .type_date => .{ .type_date, "tdD" },
                     .type_time => .{ .type_time, "tts" },
@@ -404,27 +323,59 @@ pub fn deinit(self: *const @This(), allocator: std.mem.Allocator) void {
     allocator.free(self.cycle);
 }
 
+fn createArena() !*std.heap.ArenaAllocator {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.c_allocator);
+    const container = try arena.allocator().create(std.heap.ArenaAllocator);
+    container.* = arena;
+    return container;
+}
+
 pub fn fetch_batch(
     self: *const @This(),
-    res: *zodbc.ResultSet,
-    allocator: std.mem.Allocator,
+    result_set: *@import("ResultSet.zig"),
     n_rows: usize,
 ) !struct { arrow.ArrowSchema, arrow.ArrowArray } {
-    var arrays: std.ArrayListUnmanaged(Array) = try .initCapacity(allocator, res.n_cols);
-    errdefer arrays.deinit(allocator);
-    errdefer for (arrays.items) |array| array.deinit(arrow.ally);
-
-    for (self.cycle[0..res.n_cols]) |conv| {
-        arrays.appendAssumeCapacity(try .init(n_rows, conv, arrow.ally));
-    }
-
+    const res = &result_set.result_set;
+    const ally = result_set.cursor.connection.ally;
     var thread_state = c.PyEval_SaveThread();
     defer if (thread_state) |ts| c.PyEval_RestoreThread(ts);
     _ = &thread_state;
+
+    const arenas_arrays = try ally.alloc(*std.heap.ArenaAllocator, res.n_cols);
+    defer ally.free(arenas_arrays);
+    const arenas_schemas = try ally.alloc(*std.heap.ArenaAllocator, res.n_cols);
+    defer ally.free(arenas_schemas);
+
+    for (arenas_arrays, arenas_schemas) |*arr, *sch| {
+        arr.* = try createArena();
+        sch.* = try createArena();
+    }
+    const arena_batch_array = try createArena();
+    const arena_batch_schema = try createArena();
+    errdefer {
+        for (arenas_arrays, arenas_schemas) |arr, sch| {
+            arr.deinit();
+            sch.deinit();
+        }
+        arena_batch_array.deinit();
+        arena_batch_schema.deinit();
+    }
+
+    const arrays = try ally.alloc(Array, res.n_cols);
+    defer ally.free(arrays);
+
+    for (self.cycle[0..res.n_cols], arenas_arrays, arrays) |conv, arena, *arr| {
+        arr.* = try .init(n_rows, conv, arena);
+    }
+
     var i_col: usize = 0;
     var i_row: usize = 0;
     sw: switch (Conversions.begin_row) {
         .begin_row => {
+            i_col = 0;
+            if (i_row >= n_rows) {
+                break :sw;
+            }
             if (try res.borrowRow() == null)
                 break :sw;
             std.debug.assert(i_col == 0);
@@ -432,25 +383,22 @@ pub fn fetch_batch(
         },
         .end_row => {
             i_row += 1;
-            if (i_row >= n_rows) {
-                break :sw;
-            }
-            i_col = 0;
             continue :sw .begin_row;
         },
         inline else => |conv| {
-            const arr = &arrays.items[i_col];
+            const arr = &arrays[i_col];
             const values: []conv.ArrowType() = @ptrCast(@alignCast(arr.value));
             if (res.borrowed_row[i_col]) |bytes| {
-                var valid = arr.valid();
+                var valid = arr.valid(n_rows);
                 valid.set(i_row);
                 if (comptime conv.isVarArrow()) {
                     try odbcToArrowVar(
+                        conv,
+                        i_row,
                         bytes,
                         values,
-                        i_row,
-                        conv,
-                        arr,
+                        &arr.data.?,
+                        arenas_arrays[i_col],
                     );
                 } else if (comptime conv == .bit) {
                     var bitset: std.DynamicBitSetUnmanaged = .{ .bit_length = n_rows, .masks = values.ptr };
@@ -463,7 +411,7 @@ pub fn fetch_batch(
                     values[i_row] = try odbcToArrowScalar(bytes, conv);
                 }
             } else {
-                var valid = arr.valid();
+                var valid = arr.valid(n_rows);
                 valid.unset(i_row);
                 if (conv.isVarArrow()) {
                     values[i_row + 1] = values[i_row];
@@ -474,44 +422,104 @@ pub fn fetch_batch(
         },
     }
 
-    var batch_schema = try produceBatchSchema(self.cols);
-    errdefer batch_schema.release.?(&batch_schema);
+    const batch_array_children = try arena_batch_array.allocator().alloc(
+        *arrow.ArrowArray,
+        res.n_cols,
+    );
+    const batch_array = arrow.ArrowArray{
+        .length = @intCast(i_row),
+        .null_count = 0,
+        .n_buffers = 1,
+        .buffers = (try arena_batch_array.allocator().dupe(?[*]u8, &.{null})).ptr,
+        .n_children = @intCast(batch_array_children.len),
+        .children = batch_array_children.ptr,
+        .release = ReleaseArena(arrow.ArrowArray),
+        .private_data = @ptrCast(arena_batch_array),
+    };
+    for (batch_array_children, arrays, arenas_arrays) |*arr_child, *arr, arena| {
+        arr_child.* = try arena.allocator().create(arrow.ArrowArray);
+        arr_child.*.* = .{
+            .length = @intCast(i_row),
+            .null_count = @intCast(i_row - arr.valid(i_row).count()),
+            .n_buffers = if (arr.data != null) 3 else 2,
+            .buffers = (try arena.allocator().dupe(?[*]u8, &.{
+                @ptrCast(arr.valid_mem.ptr),
+                arr.value.ptr,
+                if (arr.data) |data| data.ptr else null,
+            })).ptr,
+            .release = ReleaseArena(arrow.ArrowArray),
+            .private_data = @ptrCast(arena),
+        };
+    }
 
-    const batch_array = try produceBatchArray(arrays.items, i_row);
-    errdefer batch_array.release.?(batch_array);
+    const batch_schema_children = try arena_batch_schema.allocator().alloc(
+        *arrow.ArrowSchema,
+        res.n_cols,
+    );
+    const batch_schema = arrow.ArrowSchema{
+        .format = "+s",
+        .name = "",
+        .n_children = @intCast(batch_schema_children.len),
+        .children = batch_schema_children.ptr,
+        .release = ReleaseArena(arrow.ArrowSchema),
+        .private_data = @ptrCast(arena_batch_schema),
+    };
+    for (batch_schema_children, self.cols, arenas_schemas) |*sch_child, col, arena| {
+        sch_child.* = try arena.allocator().create(arrow.ArrowSchema);
+        sch_child.*.* = .{
+            .name = (try arena.allocator().dupeZ(u8, col.name)).ptr,
+            .format = (try arena.allocator().dupeZ(u8, col.format)).ptr,
+            .flags = if (col.nullable) 2 else 0,
+            .release = ReleaseArena(arrow.ArrowSchema),
+            .private_data = @ptrCast(arena),
+        };
+    }
 
     return .{ batch_schema, batch_array };
 }
 
 inline fn odbcToArrowVar(
-    bytes: []u8,
-    values: []u32,
-    i_row: usize,
     comptime conv: Conversions,
-    arr: *Array,
+    i_row: usize,
+    bytes: []const u8,
+    values: []conv.ArrowType(),
+    data: *[]u8,
+    arena: *std.heap.ArenaAllocator,
 ) !void {
-    var data = arr.data.?;
-    const min_available = (std.math.divCeil(usize, bytes.len * 2, 2) catch unreachable) * 3;
+    const min_available = switch (conv) {
+        .binary, .wchar => (std.math.divCeil(usize, bytes.len * 2, 2) catch unreachable) * 3,
+        .ss_timestampoffset__string, .type_timestamp__string => {
+            @panic("TODO");
+        },
+        .guid => 36,
+        else => @compileError(@tagName(conv) ++ " is not a variable length type"),
+    };
     if (data.len - values[i_row] < min_available) {
-        data = arrow.ally.realloc(
-            data,
+        data.* = try arena.allocator().realloc(
+            data.*,
             @max(@divFloor(data.len, 2) * 3, data.len + min_available),
-        ) catch unreachable;
-        arr.data = data;
+        );
     }
 
-    const bytes_T: []conv.Type() = @ptrCast(@alignCast(bytes));
+    const bytes_T: []const conv.Type() = @ptrCast(@alignCast(bytes));
     switch (conv) {
         .binary => {
-            @memcpy(data[values[i_row] .. values[i_row] + bytes_T.len], bytes_T);
-            values[i_row + 1] = values[i_row] + @as(u32, @intCast(bytes_T.len));
+            @memcpy(data.*[values[i_row] .. values[i_row] + bytes_T.len], bytes_T);
+            values[i_row + 1] = values[i_row] + @as(conv.ArrowType(), @intCast(bytes_T.len));
         },
         .wchar => {
-            const len = std.unicode.wtf16LeToWtf8(data[values[i_row]..], bytes_T);
-            values[i_row + 1] = values[i_row] + @as(u32, @intCast(len));
+            const len = std.unicode.wtf16LeToWtf8(data.*[values[i_row]..], bytes_T);
+            values[i_row + 1] = values[i_row] + @as(conv.ArrowType(), @intCast(len));
         },
         .ss_timestampoffset__string, .type_timestamp__string => {
             @panic("TODO");
+        },
+        .guid => {
+            std.debug.assert(bytes.len == 16);
+            std.debug.assert(bytes_T.len == 1);
+            const src = fmt.uuidToString(bytes_T[0]);
+            @memcpy(data.*[values[i_row] .. values[i_row] + src.len], &src);
+            values[i_row + 1] = values[i_row] + @as(conv.ArrowType(), @intCast(src.len));
         },
         else => @compileError(@tagName(conv) ++ " is not a variable length type"),
     }
@@ -540,7 +548,6 @@ inline fn odbcToArrowScalar(
             0 => @as(i2, -1),
             else => unreachable,
         },
-        .guid => return @bitCast(val),
         .type_date,
         .type_time,
         .type_timestamp__second,
@@ -609,83 +616,18 @@ inline fn odbcToArrowScalar(
     }
 }
 
-/// Clones the Schemas
-fn produceBatchSchema(schemas: []Schema) !arrow.ArrowSchema {
-    var schema_children: std.ArrayListUnmanaged(*arrow.ArrowSchema) = try .initCapacity(arrow.ally, schemas.len);
-    defer schema_children.deinit(arrow.ally);
-    errdefer for (schema_children.items) |child| {
-        child.release.?(child);
-        arrow.ally.destroy(child);
-    };
-
-    for (schemas) |schema| {
-        var child = try schema.produce();
-        errdefer child.release.?(&child);
-
-        const child_ptr = try arrow.ally.create(arrow.ArrowSchema);
-        errdefer arrow.ally.destroy(child_ptr);
-        child_ptr.* = child;
-        schema_children.appendAssumeCapacity(child_ptr);
-    }
-
-    const schema_children_slice = try schema_children.toOwnedSlice(arrow.ally);
-    errdefer arrow.ally.free(schema_children_slice);
-
-    return .{
-        .format = "+s",
-        .name = "",
-        .n_children = @intCast(schemas.len),
-        .children = schema_children_slice.ptr,
-        .release = struct {
-            fn release_batch_schema(self: *arrow.ArrowSchema) callconv(.c) void {
-                std.debug.assert(self.release != null);
-                std.debug.assert(self.children != null);
-                for (self.children.?[0..@intCast(self.n_children)]) |child| {
+fn ReleaseArena(T: type) *const fn (*T) callconv(.c) void {
+    return struct {
+        fn release(self: *T) callconv(.c) void {
+            std.debug.assert(self.release != null);
+            self.release = null;
+            if (self.children) |children| {
+                for (children[0..@intCast(self.n_children)]) |child| {
                     child.release.?(child);
-                    arrow.ally.destroy(child);
                 }
-                arrow.ally.free(self.children.?[0..@intCast(self.n_children)]);
-                self.release = null;
             }
-        }.release_batch_schema,
-    };
-}
-
-/// Steals ownership (TODO only if successful)
-fn produceBatchArray(arrays: []Array, n_rows: usize) !arrow.ArrowArray {
-    var array_children: std.ArrayListUnmanaged(*arrow.ArrowArray) = try .initCapacity(arrow.ally, arrays.len);
-    defer array_children.deinit(arrow.ally);
-    errdefer for (array_children.items) |child| {
-        child.release.?(child);
-        arrow.ally.destroy(child);
-    };
-
-    for (arrays) |*array| {
-        var child = try array.produce(n_rows);
-        errdefer child.release.?(&child);
-
-        const child_ptr = try arrow.ally.create(arrow.ArrowArray);
-        errdefer arrow.ally.destroy(child_ptr);
-        child_ptr.* = child;
-        array_children.appendAssumeCapacity(child_ptr);
-    }
-
-    const array_children_slice = try array_children.toOwnedSlice(arrow.ally);
-    errdefer arrow.ally.free(array_children_slice);
-
-    const useless_buffer = try arrow.ally.alloc(?[*]u8, 3);
-    errdefer arrow.ally.free(useless_buffer);
-    @memset(useless_buffer, null);
-    const useless_values = try arrow.ally.alloc(u8, 1);
-    errdefer arrow.ally.free(useless_values);
-    useless_buffer[1] = useless_values.ptr;
-
-    return .{
-        .length = @intCast(n_rows),
-        .null_count = 0,
-        .buffers = useless_buffer.ptr,
-        .n_buffers = 1,
-        .n_children = @intCast(arrays.len),
-        .children = array_children_slice.ptr,
-    };
+            const arena: *std.heap.ArenaAllocator = @ptrCast(@alignCast(self.private_data));
+            arena.deinit();
+        }
+    }.release;
 }

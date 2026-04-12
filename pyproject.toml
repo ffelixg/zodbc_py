@@ -7,7 +7,7 @@ name = "zodbc"
 authors = [{name = "Felix Graßl"}]
 description = "DBAPI2-like ODBC client with Apache Arrow support"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 keywords = ["odbc", "arrow", "mssql", "sql server"]
 license = "MIT"
 classifiers = [
@@ -16,7 +16,7 @@ classifiers = [
     "Intended Audience :: Developers",
 ]
 dependencies = []
-version = "0.9.2"
+version = "0.9.3"
 
 [project.optional-dependencies]
 pyarrow = ["pyarrow"]

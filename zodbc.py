@@ -14,7 +14,7 @@ except ImportError:
     pass
 
 native_uuid: bool = False
-version: str = "0.9.2"
+version: str = "0.9.3"
 lowercase: bool = False
 
 
@@ -287,14 +287,34 @@ class Cursor:
             for param in params_iter:
                 self.execute(query, param)
 
-    def arrow_batch(self, n_rows: int) -> "pyarrow.RecordBatch":
+    def arrow_batch(self, batch_size: int = 8192) -> "pyarrow.RecordBatch":
+        """
+        Fetch a single pyarrow Record Batch of the specified size from the
+        query result set.
+
+        Args:
+            batch_size: Maximum number of rows to fetch in the Record Batch.
+
+        Returns:
+            A pyarrow RecordBatch object containing up to batch_size rows.
+        """
         import pyarrow
 
+        assert batch_size >= 0
         return pyarrow.RecordBatch._import_from_c_capsule(
-            *_zodbc.arrow_batch(self._cursor, n_rows)
+            *_zodbc.arrow_batch(self._cursor, batch_size)
         )
 
-    def arrow(self, batch_size: int = 1_000_000) -> "pyarrow.Table":
+    def arrow(self, batch_size: int = 8192) -> "pyarrow.Table":
+        """
+        Fetch the entire result as a pyarrow Table.
+
+        Args:
+            batch_size: Size of the Record Batches which make up the Table.
+
+        Returns:
+            A pyarrow Table containing all remaining rows from the result set.
+        """
         import pyarrow
 
         assert batch_size > 0
@@ -307,6 +327,31 @@ class Cursor:
                 break
             batches.append(batch)
         return pyarrow.Table.from_batches(batches, schema=batches[0].schema)
+
+    def arrow_reader(self, batch_size: int = 8192) -> "pyarrow.RecordBatchReader":
+        """
+        Fetch the result as a pyarrow RecordBatchReader, which yields Record
+        Batches of the specified size until the current result set is
+        exhausted.
+
+        Args:
+            batch_size: Size of the Record Batches produced by the reader.
+
+        Returns:
+            A pyarrow RecordBatchReader for the result set.
+        """
+        import pyarrow
+
+        assert batch_size > 0
+        # Fetch schema without advancing cursor
+        schema_batch = self.arrow_batch(0)
+        schema = schema_batch.schema
+
+        def batch_generator():
+            while (batch := self.arrow_batch(batch_size)).num_rows > 0:
+                yield batch
+
+        return pyarrow.RecordBatchReader.from_batches(schema, batch_generator())
 
     def fetchtuples(self, n: int | None = None) -> list[tuple[typing.Any]]:
         return typing.cast(

@@ -416,8 +416,7 @@ pub fn arrow_batch(cur_obj: Obj, n_rows: usize) !struct { Obj, Obj } {
     const fetch_arrow = try cur.result_set.?.fetchArrowState();
 
     const schema, const array = try fetch_arrow.fetch_batch(
-        &cur.result_set.?.result_set,
-        arrow.ally,
+        &cur.result_set.?,
         n_rows,
     );
 
